@@ -9,6 +9,7 @@ import { useCompany } from '../../context/CompanyContext';
 import { useToast } from '../../context/ToastContext';
 import { DataService } from '../../services/data/dataService';
 import { getUserCompanyId } from '../../utils/rbac';
+import { normalizePhone } from '../../utils/whatsapp';
 
 export function ProfileView() {
   const { currentUser, role, refreshCurrentUser } = useAuth();
@@ -17,12 +18,16 @@ export function ProfileView() {
 
   const [displayName, setDisplayName] = useState(currentUser?.displayName || '');
   const [position, setPosition] = useState(currentUser?.position || '');
+  const [phone, setPhone] = useState(currentUser?.phone || '');
+  const [phoneError, setPhoneError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   useEffect(() => {
     setDisplayName(currentUser?.displayName || '');
     setPosition(currentUser?.position || '');
-  }, [currentUser?.id, currentUser?.displayName, currentUser?.position]);
+    setPhone(currentUser?.phone || '');
+    setPhoneError(null);
+  }, [currentUser?.id, currentUser?.displayName, currentUser?.position, currentUser?.phone]);
 
   if (!currentUser) return null;
 
@@ -36,6 +41,19 @@ export function ProfileView() {
       showToast('يرجى إدخال الاسم الكامل', 'error');
       return;
     }
+
+    setPhoneError(null);
+    let cleanedPhone = '';
+    if (phone.trim()) {
+      const normalized = normalizePhone(phone);
+      if (!normalized.ok || !normalized.display) {
+        setPhoneError('رقم الهاتف غير صالح');
+        showToast('رقم الهاتف غير صالح', 'error');
+        return;
+      }
+      cleanedPhone = normalized.display;
+    }
+
     setIsSaving(true);
     try {
       await DataService.updateUser(
@@ -43,6 +61,7 @@ export function ProfileView() {
         {
           displayName: displayName.trim(),
           position: position.trim(),
+          phone: cleanedPhone,
         },
         currentUser
       );
@@ -109,12 +128,21 @@ export function ProfileView() {
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <Input
-              label="الشركة التابع لها"
-              value={assignedCompanyLabel}
-              disabled
-              helperText="تُدار من قِبل الإدارة المركزية"
+              label="رقم الهاتف (واتساب)"
+              type="tel"
+              inputMode="tel"
+              dir="ltr"
+              value={phone}
+              onChange={e => {
+                setPhone(e.target.value);
+                if (phoneError) setPhoneError(null);
+              }}
+              error={phoneError || undefined}
+              placeholder="+201012345678"
+              helperText="مثال: 01012345678 أو +201012345678"
+              className="text-right"
             />
 
             <Input
@@ -122,6 +150,15 @@ export function ProfileView() {
               value={position}
               onChange={e => setPosition(e.target.value)}
               placeholder="مثال: مصمم واجهات أول"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <Input
+              label="الشركة التابع لها"
+              value={assignedCompanyLabel}
+              disabled
+              helperText="تُدار من قِبل الإدارة المركزية"
             />
 
             <Input

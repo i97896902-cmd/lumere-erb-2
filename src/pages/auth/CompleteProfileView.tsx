@@ -16,6 +16,7 @@ import {
   LogOut,
   Layers,
 } from 'lucide-react';
+import { normalizePhone } from '../../utils/whatsapp';
 
 interface CompleteProfileViewProps {
   departments: Array<{ id: string; name: string; companyId?: string }>;
@@ -74,12 +75,18 @@ export const CompleteProfileView: React.FC<CompleteProfileViewProps> = ({ depart
       return;
     }
 
+    const normalizedPhone = normalizePhone(phone);
+    if (!normalizedPhone.ok || !normalizedPhone.display) {
+      setError('رقم الهاتف غير صالح');
+      return;
+    }
+
     setIsSubmitting(true);
     setError(null);
     try {
       await completeEmployeeProfile({
         displayName: displayName.trim(),
-        phone: phone.trim(),
+        phone: normalizedPhone.display,
         department: department.trim(),
         position: position.trim(),
         companyId,
@@ -197,10 +204,11 @@ export const CompleteProfileView: React.FC<CompleteProfileViewProps> = ({ depart
                 <input
                   id="input-profile-phone"
                   type="tel"
+                  inputMode="tel"
                   required
                   value={phone}
                   onChange={e => setPhone(e.target.value)}
-                  placeholder="مثال: +966 50 123 4567"
+                  placeholder="مثال: +201012345678"
                   className="w-full pr-10 pl-4 py-2.5 rounded-full bg-[#F1F3F5] border border-transparent text-slate-900 text-sm placeholder-slate-400 focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#22C55E]/20 focus:border-[#22C55E] transition-all text-right"
                   dir="ltr"
                 />

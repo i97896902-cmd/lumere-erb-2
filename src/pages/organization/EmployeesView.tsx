@@ -31,6 +31,7 @@ import {
   isTaskAssignedToUser,
   normalizeRole,
 } from '../../utils/rbac';
+import { normalizePhone } from '../../utils/whatsapp';
 
 interface EmployeesViewProps {
   employees: User[];
@@ -70,6 +71,8 @@ export function EmployeesView({
   const [formCompanyId, setFormCompanyId] = useState(defaultWriteCompanyId);
   const [formDept, setFormDept] = useState('');
   const [formPosition, setFormPosition] = useState('');
+  const [formPhone, setFormPhone] = useState('');
+  const [formPhoneError, setFormPhoneError] = useState<string | null>(null);
   const [formManagerId, setFormManagerId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -120,6 +123,8 @@ export function EmployeesView({
     setFormCompanyId(initialCompany);
     setFormDept(companyDepts[0]?.name || departments[0]?.name || 'عام');
     setFormPosition('');
+    setFormPhone('');
+    setFormPhoneError(null);
     setFormManagerId('');
     setIsModalOpen(true);
   };
@@ -132,6 +137,8 @@ export function EmployeesView({
     setFormCompanyId(getUserCompanyId(emp));
     setFormDept(emp.department || '');
     setFormPosition(emp.position || '');
+    setFormPhone(emp.phone || '');
+    setFormPhoneError(null);
     setFormManagerId(emp.managerId || '');
     setIsModalOpen(true);
   };
@@ -139,6 +146,18 @@ export function EmployeesView({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formName.trim() || !formEmail.trim() || !currentUser) return;
+
+    setFormPhoneError(null);
+    let cleanedPhone = '';
+    if (formPhone.trim()) {
+      const normalized = normalizePhone(formPhone);
+      if (!normalized.ok || !normalized.display) {
+        setFormPhoneError('رقم الهاتف غير صالح');
+        showToast('رقم الهاتف غير صالح', 'error');
+        return;
+      }
+      cleanedPhone = normalized.display;
+    }
 
     const targetCompany = getCompanyById(formCompanyId);
     const chosenRole: CanonicalRole = assignableRoles.includes(formRole) ? formRole : 'EMPLOYEE';
@@ -165,10 +184,18 @@ export function EmployeesView({
             },
             currentUser
           );
-          if (editingEmp.displayName !== formName.trim()) {
+          if (
+            editingEmp.displayName !== formName.trim() ||
+            (editingEmp.phone || '') !== cleanedPhone
+          ) {
             await DataService.updateUser(
               editingEmp.id,
-              { companyId: formCompanyId, displayName: formName.trim(), fullName: formName.trim() },
+              {
+                companyId: formCompanyId,
+                displayName: formName.trim(),
+                fullName: formName.trim(),
+                phone: cleanedPhone,
+              },
               currentUser
             );
           }
@@ -181,6 +208,7 @@ export function EmployeesView({
               fullName: formName.trim(),
               department: formDept,
               position: formPosition.trim(),
+              phone: cleanedPhone,
               managerId: selectedManager?.id || '',
               managerName: selectedManager?.displayName || '',
             },
@@ -199,6 +227,7 @@ export function EmployeesView({
             role: chosenRole,
             department: formDept || 'عام',
             position: formPosition.trim(),
+            ...(cleanedPhone ? { phone: cleanedPhone } : {}),
             ...(selectedManager
               ? { managerId: selectedManager.id, managerName: selectedManager.displayName }
               : {}),
@@ -486,6 +515,22 @@ export function EmployeesView({
             value={formPosition}
             onChange={e => setFormPosition(e.target.value)}
             placeholder="مثال: مهندس برمجيات أول"
+          />
+
+          <Input
+            label="رقم الهاتف (واتساب)"
+            type="tel"
+            inputMode="tel"
+            dir="ltr"
+            value={formPhone}
+            onChange={e => {
+              setFormPhone(e.target.value);
+              if (formPhoneError) setFormPhoneError(null);
+            }}
+            error={formPhoneError || undefined}
+            placeholder="+201012345678"
+            helperText="مثال: 01012345678 أو +201012345678"
+            className="text-right"
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

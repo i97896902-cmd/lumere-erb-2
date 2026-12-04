@@ -187,6 +187,13 @@ service cloud.firestore {
                 || get(/databases/$(database)/documents/clients/$(data.clientId)).data.companyId == data.companyId));
     }
 
+    function clientMatchesCompany(clientId, companyId) {
+      return clientId is string
+        && isValidId(clientId)
+        && exists(/databases/$(database)/documents/clients/$(clientId))
+        && get(/databases/$(database)/documents/clients/$(clientId)).data.companyId == companyId;
+    }
+
     function equipmentMatchesCompany(equipmentId, companyId) {
       return isValidId(equipmentId)
         && exists(/databases/$(database)/documents/equipment/$(equipmentId))
@@ -536,6 +543,118 @@ service cloud.firestore {
         && isOptionalString(data, 'period', 100)
         && isOptionalString(data, 'generatedByName', 128)
         && (!('metrics' in data) || data.metrics == null || (data.metrics is map && data.metrics.size() <= 50))
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidInvoiceItems(data) {
+      return 'items' in data
+        && data.items is list
+        && data.items.size() >= 1
+        && data.items.size() <= 100
+        && data.items[0] is map
+        && data.items[0].keys().hasAll(['description', 'quantity', 'unitPrice'])
+        && data.items[0].keys().hasOnly(['description', 'quantity', 'unitPrice'])
+        && data.items[0].description is string
+        && data.items[0].description.size() >= 1
+        && data.items[0].description.size() <= 300
+        && data.items[0].quantity is number
+        && data.items[0].quantity > 0
+        && data.items[0].quantity <= 1000000
+        && data.items[0].unitPrice is number
+        && data.items[0].unitPrice >= 0
+        && data.items[0].unitPrice <= 1000000000;
+    }
+
+    function isValidFinanceEntry(data) {
+      return data.keys().hasAll([
+          'companyId', 'type', 'category', 'title', 'amount',
+          'currency', 'date', 'status', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'type', 'category', 'title', 'amount',
+          'currency', 'date', 'status', 'clientId', 'projectId',
+          'paymentMethod', 'notes', 'sourceType', 'sourceId',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && data.type in ['income', 'expense']
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 50
+        && data.status in ['paid', 'pending', 'overdue', 'cancelled']
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'id', 128)
+        && isOptionalString(data, 'clientId', 128)
+        && isOptionalString(data, 'projectId', 128)
+        && isOptionalString(data, 'paymentMethod', 100)
+        && isOptionalString(data, 'notes', 2000)
+        && (!('sourceType' in data) || data.sourceType == null || data.sourceType in ['salary', 'invoice'])
+        && isOptionalString(data, 'sourceId', 128)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFinanceSalary(data) {
+      return data.keys().hasAll([
+          'companyId', 'employeeId', 'employeeName', 'month',
+          'baseSalary', 'bonus', 'deductions', 'netSalary',
+          'currency', 'status', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'employeeName', 'month',
+          'baseSalary', 'bonus', 'deductions', 'netSalary', 'currency',
+          'status', 'paidAt', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && isValidId(data.employeeId)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 150
+        && data.month is string && data.month.matches('^[0-9]{4}-[0-9]{2}$')
+        && data.baseSalary is number && data.baseSalary >= 0 && data.baseSalary <= 1000000000
+        && data.bonus is number && data.bonus >= 0 && data.bonus <= 1000000000
+        && data.deductions is number && data.deductions >= 0 && data.deductions <= 1000000000
+        && data.netSalary is number && data.netSalary >= 0 && data.netSalary <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.status in ['pending', 'paid']
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'id', 128)
+        && isOptionalString(data, 'paidAt', 64)
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFinanceInvoice(data) {
+      return data.keys().hasAll([
+          'companyId', 'invoiceNumber', 'clientId', 'clientName',
+          'issueDate', 'dueDate', 'items', 'subtotal', 'taxPercent',
+          'total', 'amountPaid', 'currency', 'status', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'invoiceNumber', 'clientId', 'clientName',
+          'projectId', 'issueDate', 'dueDate', 'items', 'subtotal',
+          'taxPercent', 'total', 'amountPaid', 'currency', 'status',
+          'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 80
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 200
+        && data.issueDate is string && data.issueDate.size() >= 1 && data.issueDate.size() <= 50
+        && data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 50
+        && isValidInvoiceItems(data)
+        && data.subtotal is number && data.subtotal >= 0 && data.subtotal <= 1000000000
+        && data.taxPercent is number && data.taxPercent >= 0 && data.taxPercent <= 100
+        && data.total is number && data.total >= 0 && data.total <= 1000000000
+        && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.status in ['draft', 'sent', 'partial', 'paid', 'overdue', 'cancelled']
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'id', 128)
+        && isOptionalString(data, 'projectId', 128)
+        && isOptionalString(data, 'notes', 2000)
         && isOptionalString(data, 'createdAt', 64)
         && isOptionalString(data, 'updatedAt', 64);
     }
@@ -998,6 +1117,88 @@ service cloud.firestore {
         && isImmutableField('generatedBy');
 
       allow delete: if isVerifiedUser() && isValidId(reportId) && isSuperAdmin();
+    }
+
+    // =========================================================================
+    // 15. FINANCE (SUPER_ADMIN ONLY)
+    // =========================================================================
+    match /finance_entries/{entryId} {
+      allow get: if isValidId(entryId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(entryId)
+        && isSuperAdmin()
+        && isValidFinanceEntry(incoming())
+        && request.resource.data.companyId != 'lumere-group'
+        && request.resource.data.createdBy == request.auth.uid
+        && clientMatchesCompanyIfPresent(request.resource.data)
+        && projectMatchesCompanyIfPresent(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && isValidId(entryId)
+        && isSuperAdmin()
+        && isValidFinanceEntry(incoming())
+        && isImmutableField('createdAt')
+        && isImmutableField('createdBy')
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.companyId != 'lumere-group'
+        && clientMatchesCompanyIfPresent(request.resource.data)
+        && projectMatchesCompanyIfPresent(request.resource.data);
+
+      allow delete: if isVerifiedUser() && isValidId(entryId) && isSuperAdmin();
+    }
+
+    match /finance_salaries/{salaryId} {
+      allow get: if isValidId(salaryId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(salaryId)
+        && isSuperAdmin()
+        && isValidFinanceSalary(incoming())
+        && request.resource.data.companyId != 'lumere-group'
+        && request.resource.data.createdBy == request.auth.uid
+        && assigneeMatchesCompany(request.resource.data.employeeId, request.resource.data.companyId);
+
+      allow update: if isVerifiedUser()
+        && isValidId(salaryId)
+        && isSuperAdmin()
+        && isValidFinanceSalary(incoming())
+        && isImmutableField('createdAt')
+        && isImmutableField('createdBy')
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.companyId != 'lumere-group'
+        && assigneeMatchesCompany(request.resource.data.employeeId, request.resource.data.companyId);
+
+      allow delete: if isVerifiedUser() && isValidId(salaryId) && isSuperAdmin();
+    }
+
+    match /finance_invoices/{invoiceId} {
+      allow get: if isValidId(invoiceId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isSuperAdmin()
+        && isValidFinanceInvoice(incoming())
+        && request.resource.data.companyId != 'lumere-group'
+        && request.resource.data.createdBy == request.auth.uid
+        && clientMatchesCompany(request.resource.data.clientId, request.resource.data.companyId)
+        && projectMatchesCompanyIfPresent(request.resource.data);
+
+      allow update: if isVerifiedUser()
+        && isValidId(invoiceId)
+        && isSuperAdmin()
+        && isValidFinanceInvoice(incoming())
+        && isImmutableField('createdAt')
+        && isImmutableField('createdBy')
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.companyId != 'lumere-group'
+        && clientMatchesCompany(request.resource.data.clientId, request.resource.data.companyId)
+        && projectMatchesCompanyIfPresent(request.resource.data);
+
+      allow delete: if isVerifiedUser() && isValidId(invoiceId) && isSuperAdmin();
     }
   }
 }

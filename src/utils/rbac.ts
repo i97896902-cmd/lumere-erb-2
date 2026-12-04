@@ -163,6 +163,46 @@ export function canViewActivityLogs(
   return canViewReports(user, targetCompanyId);
 }
 
+export function canViewFinance(
+  user?: Pick<User, 'role' | 'email' | 'status'> | null
+): boolean {
+  return isSuperAdmin(user);
+}
+
+export function canManageFinance(
+  user?: Pick<User, 'role' | 'email' | 'status'> | null
+): boolean {
+  return isSuperAdmin(user);
+}
+
+export function canSendTaskWhatsApp(
+  actor: ScopedActor | null | undefined,
+  task:
+    | Partial<
+        Pick<
+          Task,
+          'companyId' | 'assignedTo' | 'assignedToEmail' | 'coAssignees' | 'createdBy' | 'department'
+        >
+      >
+    | null
+    | undefined,
+  employees: User[] = []
+): boolean {
+  if (!actor || !isActiveStatus(actor.status) || !task) return false;
+  const actorRole = normalizeRole(actor.role, actor.email);
+  if (actorRole === 'EMPLOYEE') return false;
+
+  const taskCompanyId =
+    task.companyId && task.companyId.trim().length > 0
+      ? task.companyId.trim()
+      : getUserCompanyId(actor);
+
+  if (!canCreateTask(actor, taskCompanyId)) return false;
+
+  const visibleTasks = scopeTasksForUser(actor, [task as Task], employees);
+  return visibleTasks.length === 1;
+}
+
 export function canAssignRole(
   actor: Pick<User, 'role' | 'email' | 'status'> | null | undefined,
   targetRole: CanonicalRole
@@ -319,6 +359,7 @@ const ALLOWED_TABS_BY_ROLE: Record<CanonicalRole, TabType[]> = {
     'projects',
     'clients',
     'equipment',
+    'finance',
     'join_requests',
     'calendar',
     'employees',

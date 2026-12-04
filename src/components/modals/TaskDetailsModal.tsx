@@ -21,14 +21,22 @@ import {
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { StatusBadge, PriorityBadge } from '../ui/Badge';
-import { Task, TaskComment, TaskAttachment, TaskStatus } from '../../types';
+import { Task, TaskComment, TaskAttachment, TaskStatus, User as UserType } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
 import { useToast } from '../../context/ToastContext';
 import { DataService } from '../../services/data/dataService';
 import { DEFAULT_SUBSIDIARY_ID } from '../../config/companies';
-import { canApproveTasks, canDeleteTask, getRoleArabicLabel, isTaskAssignedToUser } from '../../utils/rbac';
+import {
+  canApproveTasks,
+  canDeleteTask,
+  canSendTaskWhatsApp,
+  getRoleArabicLabel,
+  isTaskAssignedToUser,
+} from '../../utils/rbac';
 import { formatLocalDate } from '../../utils/sanitize';
+import { WhatsAppTaskButton } from '../ui/WhatsAppTaskButton';
+import { buildEmployeeLookupMap, findTaskAssigneeEmployee } from '../../utils/whatsapp';
 
 interface TaskDetailsModalProps {
   task: Task | null;
@@ -36,6 +44,7 @@ interface TaskDetailsModalProps {
   onClose: () => void;
   onTaskUpdated: (updatedTask: Task) => void;
   onTaskDeleted?: (taskId: string) => void;
+  employees?: UserType[];
 }
 
 export function TaskDetailsModal({
@@ -44,6 +53,7 @@ export function TaskDetailsModal({
   onClose,
   onTaskUpdated,
   onTaskDeleted,
+  employees = [],
 }: TaskDetailsModalProps) {
   const { currentUser } = useAuth();
   const { getCompanyById } = useCompany();
@@ -94,6 +104,9 @@ export function TaskDetailsModal({
   const canStartOrSubmit = isAssignee || canApproveOrReject;
   const isTerminalStatus = task.status === 'Completed' || task.status === 'Cancelled';
   const canModifyProgressOrAttachments = canStartOrSubmit && !isTerminalStatus;
+  const employeeLookup = buildEmployeeLookupMap(employees);
+  const assigneeEmployee = findTaskAssigneeEmployee(task, employeeLookup);
+  const allowWhatsApp = canSendTaskWhatsApp(currentUser, task, employees);
 
   // Workflow Handlers
   const handleWorkflowTransition = async (
@@ -288,7 +301,15 @@ export function TaskDetailsModal({
           </div>
 
           {/* Dynamic Workflow Buttons */}
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {allowWhatsApp && (
+              <WhatsAppTaskButton
+                task={task}
+                employee={assigneeEmployee}
+                assignerName={currentUser?.displayName || task.createdByName}
+                variant="full"
+              />
+            )}
             {/* 1. Pending -> In Progress */}
             {task.status === 'Pending' && canStartOrSubmit && (
               <Button

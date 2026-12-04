@@ -11,6 +11,7 @@ import { TasksView } from './pages/operations/TasksView';
 import { ProjectsView } from './pages/operations/ProjectsView';
 import { ClientsView } from './pages/organization/ClientsView';
 import { EquipmentView } from './pages/organization/EquipmentView';
+import { FinanceView } from './pages/finance/FinanceView';
 import { JoinRequestsView } from './pages/organization/JoinRequestsView';
 import { CalendarView } from './pages/operations/CalendarView';
 import { EmployeesView } from './pages/organization/EmployeesView';
@@ -35,6 +36,9 @@ import {
   Client,
   Project,
   Equipment,
+  FinanceEntry,
+  FinanceSalary,
+  FinanceInvoice,
 } from './types';
 import { DataService } from './services/data/dataService';
 import { DeadlinePushService } from './services/integrations/deadlinePushService';
@@ -45,6 +49,7 @@ import {
   canManageCompanyUsers,
   canSwitchCompanies,
   canViewActivityLogs,
+  canViewFinance,
   canViewReports,
   getDefaultTabForRole,
   isPendingStatus,
@@ -321,6 +326,9 @@ function LumereAppContent() {
   const [clients, setClients] = useState<Client[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [equipment, setEquipment] = useState<Equipment[]>([]);
+  const [financeEntries, setFinanceEntries] = useState<FinanceEntry[]>([]);
+  const [financeSalaries, setFinanceSalaries] = useState<FinanceSalary[]>([]);
+  const [financeInvoices, setFinanceInvoices] = useState<FinanceInvoice[]>([]);
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
@@ -348,6 +356,9 @@ function LumereAppContent() {
       setClients([]);
       setProjects([]);
       setEquipment([]);
+      setFinanceEntries([]);
+      setFinanceSalaries([]);
+      setFinanceInvoices([]);
       setPendingUsers([]);
       return;
     }
@@ -359,6 +370,9 @@ function LumereAppContent() {
       setClients([]);
       setProjects([]);
       setEquipment([]);
+      setFinanceEntries([]);
+      setFinanceSalaries([]);
+      setFinanceInvoices([]);
       setPendingUsers([]);
       const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
         setDepartments(fetchedDepts);
@@ -376,6 +390,9 @@ function LumereAppContent() {
     setClients([]);
     setProjects([]);
     setEquipment([]);
+    setFinanceEntries([]);
+    setFinanceSalaries([]);
+    setFinanceInvoices([]);
     setPendingUsers([]);
 
     const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
@@ -414,6 +431,36 @@ function LumereAppContent() {
         }, queryCompanyId)
       : () => {};
 
+    const unsubFinanceEntries = canViewFinance(currentUser)
+      ? DataService.subscribeFinanceEntries(
+          fetchedEntries => {
+            setFinanceEntries(fetchedEntries);
+          },
+          queryCompanyId,
+          currentUser
+        )
+      : () => {};
+
+    const unsubFinanceSalaries = canViewFinance(currentUser)
+      ? DataService.subscribeFinanceSalaries(
+          fetchedSalaries => {
+            setFinanceSalaries(fetchedSalaries);
+          },
+          queryCompanyId,
+          currentUser
+        )
+      : () => {};
+
+    const unsubFinanceInvoices = canViewFinance(currentUser)
+      ? DataService.subscribeFinanceInvoices(
+          fetchedInvoices => {
+            setFinanceInvoices(fetchedInvoices);
+          },
+          queryCompanyId,
+          currentUser
+        )
+      : () => {};
+
     return () => {
       unsubEmployees();
       unsubDepartments();
@@ -423,6 +470,9 @@ function LumereAppContent() {
       unsubProjects();
       unsubEquipment();
       unsubPendingUsers();
+      unsubFinanceEntries();
+      unsubFinanceSalaries();
+      unsubFinanceInvoices();
     };
   }, [subscriptionScope, queryCompanyId, activeCompanyId, currentUser]);
 
@@ -585,6 +635,16 @@ function LumereAppContent() {
       if (projs) setProjects(projs);
       if (tsks) setTasks(tsks);
       if (equip) setEquipment(equip);
+      if (canViewFinance(currentUser)) {
+        const [fEntries, fSalaries, fInvoices] = await Promise.all([
+          DataService.getFinanceEntries(queryCompanyId, currentUser),
+          DataService.getFinanceSalaries(queryCompanyId, currentUser),
+          DataService.getFinanceInvoices(queryCompanyId, currentUser),
+        ]);
+        setFinanceEntries(fEntries);
+        setFinanceSalaries(fSalaries);
+        setFinanceInvoices(fInvoices);
+      }
     } catch (err) {
       console.error('Failed to refresh collections:', err);
     }
@@ -732,6 +792,9 @@ function LumereAppContent() {
               onEnterCompany={handleEnterCompanyWorkspace}
               onOpenCompaniesManagement={() => handleSelectTabSafe('companies')}
               onOpenReports={() => handleSelectTabSafe('reports')}
+              onOpenFinance={
+                canViewFinance(currentUser) ? () => handleSelectTabSafe('finance') : undefined
+              }
             />
           )}
 
@@ -801,6 +864,20 @@ function LumereAppContent() {
               onRefresh={handleRefreshAllCollections}
             />
           )}
+
+          {currentTab === 'finance' &&
+            canAccessTab(currentUser, 'finance') &&
+            canViewFinance(currentUser) && (
+              <FinanceView
+                entries={financeEntries}
+                salaries={financeSalaries}
+                invoices={financeInvoices}
+                employees={employees}
+                clients={clients}
+                projects={projects}
+                onRefresh={handleRefreshAllCollections}
+              />
+            )}
 
           {currentTab === 'join_requests' && canAccessTab(currentUser, 'join_requests') && (
             <JoinRequestsView
@@ -884,6 +961,7 @@ function LumereAppContent() {
       <TaskDetailsModal
         isOpen={!!selectedTaskId}
         task={selectedTask}
+        employees={employees}
         onClose={handleCloseTaskModal}
         onTaskUpdated={handleTaskUpdated}
         onTaskDeleted={handleTaskDeleted}

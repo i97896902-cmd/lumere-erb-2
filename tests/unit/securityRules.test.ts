@@ -41,6 +41,9 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
     'match /equipment/{equipmentId}',
     'match /equipmentHistory/{historyId}',
     'match /reports/{reportId}',
+    'match /finance_entries/{entryId}',
+    'match /finance_salaries/{salaryId}',
+    'match /finance_invoices/{invoiceId}',
   ];
 
   for (const matchDecl of requiredMatches) {
@@ -53,7 +56,10 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
   // Every collection path in firebase-blueprint.json must be secured in firestore.rules
   const blueprintPaths = Object.keys(blueprint.firestore);
   assert.ok(blueprintPaths.includes('/reports/{reportId}'), 'Expected blueprint to declare /reports/{reportId}');
-  assert.equal(blueprintPaths.length, 13);
+  assert.ok(blueprintPaths.includes('/finance_entries/{entryId}'));
+  assert.ok(blueprintPaths.includes('/finance_salaries/{salaryId}'));
+  assert.ok(blueprintPaths.includes('/finance_invoices/{invoiceId}'));
+  assert.equal(blueprintPaths.length, 16);
   for (const bpPath of blueprintPaths) {
     const leafSegment = bpPath.split('/').slice(-2).join('/');
     assert.ok(
@@ -77,6 +83,9 @@ test('firestore.rules defines standalone isValid[Entity] blueprints with strict 
     'function isValidEquipment(data)',
     'function isValidEquipmentHistory(data)',
     'function isValidReport(data)',
+    'function isValidFinanceEntry(data)',
+    'function isValidFinanceSalary(data)',
+    'function isValidFinanceInvoice(data)',
   ];
 
   for (const validator of requiredValidators) {
@@ -200,4 +209,28 @@ test('Cloud Functions enforce email_verified bootstrap check and prevent COMPANY
   assert.ok(functionsSource.includes('userId === caller.uid'));
   assert.ok(functionsSource.includes("targetCurrentRole === 'SUPER_ADMIN' || targetCurrentRole === 'COMPANY_ADMIN'"));
   assert.ok(functionsSource.includes('seedSuggestedDepartments'));
+});
+
+test('firestore.rules Section 15 (Finance) restricts all operations strictly to isSuperAdmin() with zero non-super-admin references', () => {
+  const sectionMarker = '// 15. FINANCE (SUPER_ADMIN ONLY)';
+  const idx = firestoreRules.indexOf(sectionMarker);
+  assert.ok(idx !== -1, 'Expected Section 15 Finance block in firestore.rules');
+  const financeSection = firestoreRules.slice(idx);
+
+  assert.ok(financeSection.includes('isSuperAdmin()'));
+  const forbiddenHelpers = [
+    'isCompanyAdmin',
+    'isManager',
+    'belongsToCompany',
+    'canReadCompanyResource',
+    'canManageOperations',
+    'canManageCompanyData',
+  ];
+  for (const forbidden of forbiddenHelpers) {
+    assert.equal(
+      financeSection.includes(forbidden),
+      false,
+      `Section 15 Finance rules must NOT reference ${forbidden}`
+    );
+  }
 });

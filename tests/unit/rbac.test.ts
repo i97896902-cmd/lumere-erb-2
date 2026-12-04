@@ -18,6 +18,8 @@ import {
   canManageClients,
   canDeleteTask,
   canViewReports,
+  canViewFinance,
+  canManageFinance,
   canAssignRole,
   getAssignableRoles,
   validateTaskAssignment,
@@ -30,6 +32,7 @@ import {
   scopeDepartmentsForUser,
   scopeTasksForUser,
   isTaskAssignedToUser,
+  canSendTaskWhatsApp,
 } from '../../src/utils/rbac';
 import { DEFAULT_SUBSIDIARY_ID, PARENT_COMPANY_ID } from '../../src/config/companies';
 
@@ -385,6 +388,34 @@ test('getAllowedTabsForRole and canAccessTab enforce strict 4-tier route isolati
   assert.equal(canAccessTab(ordarkEmployee, 'settings'), false);
   assert.equal(canAccessTab(ordarkEmployee, 'group_dashboard'), false);
   assert.equal(canAccessTab(pendingUser, 'dashboard'), false);
+
+  // Finance RBAC: strictly active SUPER_ADMIN (including legacy ADMIN and PRIMARY_SUPER_ADMIN_EMAIL)
+  assert.equal(canAccessTab(superAdmin, 'finance'), true);
+  assert.equal(canAccessTab(legacyAdmin, 'finance'), true);
+  assert.equal(canViewFinance(superAdmin), true);
+  assert.equal(canManageFinance(superAdmin), true);
+  assert.equal(canViewFinance(legacyAdmin), true);
+  assert.equal(canManageFinance(legacyAdmin), true);
+  assert.equal(
+    canViewFinance({ role: 'EMPLOYEE', email: PRIMARY_SUPER_ADMIN_EMAIL, status: 'active' }),
+    true
+  );
+
+  assert.equal(canAccessTab(lumereAdmin, 'finance'), false);
+  assert.equal(canAccessTab(nexAuraManager, 'finance'), false);
+  assert.equal(canAccessTab(ordarkEmployee, 'finance'), false);
+  assert.equal(canAccessTab(pendingUser, 'finance'), false);
+  assert.equal(canViewFinance(lumereAdmin), false);
+  assert.equal(canManageFinance(lumereAdmin), false);
+  assert.equal(canViewFinance(nexAuraManager), false);
+  assert.equal(canManageFinance(nexAuraManager), false);
+  assert.equal(canViewFinance(ordarkEmployee), false);
+  assert.equal(canManageFinance(ordarkEmployee), false);
+  assert.equal(canViewFinance(pendingUser), false);
+  assert.equal(
+    canViewFinance({ ...superAdmin, status: 'suspended' }),
+    false
+  );
 });
 
 test('scopeEmployeesForUser, scopeDepartmentsForUser, and scopeTasksForUser enforce role-level data scoping', () => {
@@ -590,3 +621,88 @@ test('employee sees tasks assigned via pre-created employee alias id, uid, coAss
   assert.equal(isTaskAssignedToUser(signedInEmployee, candidateTasks[3], companyEmployees), false);
   assert.equal(isTaskAssignedToUser(signedInEmployee, candidateTasks[4], companyEmployees), false);
 });
+
+test('canSendTaskWhatsApp enforces role, active status, company, and manager scope', () => {
+  const deptManager = {
+    id: 'u-mgr-design',
+    role: 'MANAGER' as const,
+    email: 'mgr.design@lumere.com',
+    status: 'active' as const,
+    companyId: 'lumere',
+    department: 'التصميم',
+  };
+
+  const designEmployee = {
+    id: 'u-emp-design',
+    email: 'emp.design@lumere.com',
+    displayName: 'مصمم',
+    role: 'EMPLOYEE' as const,
+    status: 'active' as const,
+    companyId: 'lumere',
+    department: 'التصميم',
+    position: 'مصمم',
+    joinedDate: '2025-01-01',
+  };
+
+  const salesEmployee = {
+    id: 'u-emp-sales',
+    email: 'emp.sales@lumere.com',
+    displayName: 'مبيعات',
+    role: 'EMPLOYEE' as const,
+    status: 'active' as const,
+    companyId: 'lumere',
+    department: 'المبيعات',
+    position: 'مبيعات',
+    joinedDate: '2025-01-01',
+  };
+
+  const employees = [designEmployee, salesEmployee];
+
+  const designTask = {
+    companyId: 'lumere',
+    assignedTo: 'u-emp-design',
+    assignedToEmail: 'emp.design@lumere.com',
+    createdBy: lumereAdmin.id,
+    department: 'التصميم',
+  };
+
+  const otherDeptTask = {
+    companyId: 'lumere',
+    assignedTo: 'u-emp-sales',
+    assignedToEmail: 'emp.sales@lumere.com',
+    createdBy: lumereAdmin.id,
+    department: 'المبيعات',
+  };
+
+  const ordarkTask = {
+    companyId: 'ordark',
+    assignedTo: ordarkEmployee.id,
+    assignedToEmail: ordarkEmployee.email,
+    createdBy: superAdmin.id,
+    department: 'التصميم',
+  };
+
+  // EMPLOYEE must never see WhatsApp send action, even on own assigned task
+  assert.equal(canSendTaskWhatsApp(designEmployee, designTask, employees), false);
+  assert.equal(canSendTaskWhatsApp(ordarkEmployee, ordarkTask, employees), false);
+
+  // MANAGER can send for own department/team tasks in own company, not other departments or companies
+  assert.equal(canSendTaskWhatsApp(deptManager, designTask, employees), true);
+  assert.equal(canSendTaskWhatsApp(deptManager, otherDeptTask, employees), false);
+  assert.equal(canSendTaskWhatsApp(deptManager, ordarkTask, employees), false);
+
+  // COMPANY_ADMIN can send within own company, never cross-company
+  assert.equal(canSendTaskWhatsApp(lumereAdmin, designTask, employees), true);
+  assert.equal(canSendTaskWhatsApp(lumereAdmin, otherDeptTask, employees), true);
+  assert.equal(canSendTaskWhatsApp(lumereAdmin, ordarkTask, employees), false);
+
+  // SUPER_ADMIN can send across all subsidiaries
+  assert.equal(canSendTaskWhatsApp(superAdmin, designTask, employees), true);
+  assert.equal(canSendTaskWhatsApp(superAdmin, ordarkTask, employees), true);
+
+  // Pending / null actor or missing task denied
+  assert.equal(canSendTaskWhatsApp(pendingUser, designTask, employees), false);
+  assert.equal(canSendTaskWhatsApp(null, designTask, employees), false);
+  assert.equal(canSendTaskWhatsApp(superAdmin, null, employees), false);
+});
+

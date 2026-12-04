@@ -18,8 +18,10 @@ import { StatusBadge, PriorityBadge } from '../../components/ui/Badge';
 import { Task, User, Department, TaskPriority } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
-import { canCreateTask, scopeTasksForUser } from '../../utils/rbac';
+import { canCreateTask, canSendTaskWhatsApp, scopeTasksForUser } from '../../utils/rbac';
 import { formatLocalDate } from '../../utils/sanitize';
+import { WhatsAppTaskButton } from '../../components/ui/WhatsAppTaskButton';
+import { buildEmployeeLookupMap, findTaskAssigneeEmployee } from '../../utils/whatsapp';
 
 interface TasksViewProps {
   tasks: Task[];
@@ -61,6 +63,10 @@ export function TasksView({
     () => scopeTasksForUser(currentUser, tasks, employees),
     [tasks, employees, currentUser]
   );
+
+  // O(1) employee lookup by id, uid, or normalized email
+  const employeeLookup = useMemo(() => buildEmployeeLookupMap(employees), [employees]);
+  const currentAssignerName = (currentUser?.displayName || '').trim();
 
   // Filtered and sorted tasks
   const filteredTasks = useMemo(() => {
@@ -360,6 +366,9 @@ export function TasksView({
                   <th className="px-4 py-3.5">الحالة</th>
                   <th className="px-4 py-3.5">نسبة الإنجاز</th>
                   <th className="px-4 py-3.5">الموعد النهائي</th>
+                  {role !== 'EMPLOYEE' && (
+                    <th className="px-3 py-3.5 text-center">إجراءات</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -371,6 +380,8 @@ export function TasksView({
                     task.status !== 'Cancelled';
                   const assigneeDisplayName = task.assignedToName || task.assignedToEmail || 'غير محدد';
                   const progressPct = task.completionPercentage ?? 0;
+                  const assigneeEmployee = findTaskAssigneeEmployee(task, employeeLookup);
+                  const allowWhatsApp = canSendTaskWhatsApp(currentUser, task, employees);
                   return (
                     <tr
                       key={task.id}
@@ -445,6 +456,23 @@ export function TasksView({
                           {task.deadline || '—'}
                         </span>
                       </td>
+                      {role !== 'EMPLOYEE' && (
+                        <td
+                          className="px-3 py-2.5 text-center"
+                          onClick={e => e.stopPropagation()}
+                        >
+                          {allowWhatsApp && (
+                            <div className="inline-flex items-center justify-center">
+                              <WhatsAppTaskButton
+                                task={task}
+                                employee={assigneeEmployee}
+                                assignerName={currentAssignerName || task.createdByName}
+                                variant="icon"
+                              />
+                            </div>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -463,6 +491,8 @@ export function TasksView({
               task.status !== 'Cancelled';
             const assigneeDisplayName = task.assignedToName || task.assignedToEmail || 'غير محدد';
             const progressPct = task.completionPercentage ?? 0;
+            const assigneeEmployee = findTaskAssigneeEmployee(task, employeeLookup);
+            const allowWhatsApp = canSendTaskWhatsApp(currentUser, task, employees);
             return (
               <Card
                 key={task.id}
@@ -530,11 +560,21 @@ export function TasksView({
                       </span>
                     </div>
 
-                    <div className="flex items-center gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
-                      <Clock className="w-3.5 h-3.5 text-slate-400" />
-                      <span className={isOverdue ? 'text-rose-600 font-bold' : ''}>
-                        {task.deadline || '—'}
-                      </span>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1 font-mono text-[11px] text-slate-500 tabular-nums">
+                        <Clock className="w-3.5 h-3.5 text-slate-400" />
+                        <span className={isOverdue ? 'text-rose-600 font-bold' : ''}>
+                          {task.deadline || '—'}
+                        </span>
+                      </div>
+                      {allowWhatsApp && (
+                        <WhatsAppTaskButton
+                          task={task}
+                          employee={assigneeEmployee}
+                          assignerName={currentAssignerName || task.createdByName}
+                          variant="icon"
+                        />
+                      )}
                     </div>
                   </div>
                 </div>

@@ -15,6 +15,12 @@ import {
   TaskComment,
   TaskStatus,
   User,
+  FinanceEntry,
+  FinanceEntryStatus,
+  FinanceSalary,
+  FinanceInvoice,
+  FinanceInvoiceStatus,
+  FinanceSourceType,
 } from '../../types';
 import {
   CORE_COMPANIES,
@@ -22,7 +28,15 @@ import {
   PARENT_COMPANY_ID,
   SUGGESTED_DEPARTMENTS_BY_COMPANY,
 } from '../../config/companies';
-import { canAssignRole, getUserCompanyId, isPendingStatus, normalizeRole } from '../../utils/rbac';
+import {
+  canAssignRole,
+  getUserCompanyId,
+  isPendingStatus,
+  isSuperAdmin,
+  normalizeRole,
+} from '../../utils/rbac';
+import { computeInvoiceTotals, computeSalaryNet, roundCurrency } from '../../utils/finance';
+import { formatLocalDate, stripUndefined } from '../../utils/sanitize';
 import type { StoredReport } from './dataService';
 import { N8nService } from '../integrations/n8nService';
 
@@ -59,6 +73,9 @@ interface LocalStoreState {
   notifications: Notification[];
   activityLogs: ActivityLog[];
   reports: StoredReport[];
+  financeEntries: FinanceEntry[];
+  financeSalaries: FinanceSalary[];
+  financeInvoices: FinanceInvoice[];
 }
 
 type StoreKey = keyof LocalStoreState;
@@ -77,6 +94,9 @@ const listeners: Record<StoreKey, Set<Listener>> = {
   notifications: new Set(),
   activityLogs: new Set(),
   reports: new Set(),
+  financeEntries: new Set(),
+  financeSalaries: new Set(),
+  financeInvoices: new Set(),
 };
 
 function buildInitialDepartments(): Department[] {
@@ -111,6 +131,9 @@ function createInitialState(): LocalStoreState {
     notifications: [],
     activityLogs: [],
     reports: [],
+    financeEntries: [],
+    financeSalaries: [],
+    financeInvoices: [],
   };
 }
 
@@ -144,6 +167,9 @@ function readState(): LocalStoreState {
       notifications: Array.isArray(parsed.notifications) ? parsed.notifications : [],
       activityLogs: Array.isArray(parsed.activityLogs) ? parsed.activityLogs : [],
       reports: Array.isArray(parsed.reports) ? parsed.reports : [],
+      financeEntries: Array.isArray(parsed.financeEntries) ? parsed.financeEntries : [],
+      financeSalaries: Array.isArray(parsed.financeSalaries) ? parsed.financeSalaries : [],
+      financeInvoices: Array.isArray(parsed.financeInvoices) ? parsed.financeInvoices : [],
     };
     return cachedState;
   } catch {
@@ -204,6 +230,21 @@ function resolveDocCompanyId(explicitCompanyId: string | undefined, actor?: User
     if (actorCid !== PARENT_COMPANY_ID) return actorCid;
   }
   return DEFAULT_SUBSIDIARY_ID;
+}
+
+function assertSuperAdminActor(actor?: User | null): User {
+  if (!actor || !isSuperAdmin(actor)) {
+    throw new Error('صلاحية مرفوضة: إدارة الأموال والحسابات متاحة لمدير المجموعة الأعلى فقط.');
+  }
+  return actor;
+}
+
+function resolveFinanceCompanyId(explicitCompanyId: string | undefined, actor: User): string {
+  const resolved = resolveDocCompanyId(explicitCompanyId, actor);
+  if (!resolved || resolved === PARENT_COMPANY_ID) {
+    return DEFAULT_SUBSIDIARY_ID;
+  }
+  return resolved;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -1289,6 +1330,625 @@ export const LocalDataService = {
       targetId: userId,
       timestamp: now,
       metadata: `السبب: ${reason || 'لم يتم تحديد سبب'}`,
+    });
+  },
+
+  // ==========================================
+  // FINANCE (SUPER_ADMIN ONLY)
+  // ==========================================
+  async _syncLinkedFinanceEntry(
+    params: {
+      sourceType: FinanceSourceType;
+      sourceId: string;
+      companyId: string;
+      type: 'income' | 'expense';
+      category: string;
+      title: string;
+      amount: number;
+      currency: string;
+      date: string;
+      clientId?: string;
+      projectId?: string;
+      paymentMethod?: string;
+      notes?: string;
+    },
+    actor: User
+  ): Promise<void> {
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeEntries.find(
+      e => e.sourceType === params.sourceType && e.sourceId === params.sourceId
+    );
+
+    if (existing) {
+      state.financeEntries = state.financeEntries.map(e =>
+        e.id === existing.id
+          ? stripUndefined({
+              ...e,
+              companyId: params.companyId,
+              type: params.type,
+              category: params.category,
+              title: params.title,
+              amount: roundCurrency(params.amount),
+              currency: params.currency || 'EGP',
+              date: params.date,
+              status: 'paid' as FinanceEntryStatus,
+              clientId: params.clientId,
+              projectId: params.projectId,
+              paymentMethod: params.paymentMethod,
+              notes: params.notes,
+              updatedAt: now,
+            })
+          : e
+      );
+      persistState(['financeEntries']);
+      return;
+    }
+
+    const created: FinanceEntry = stripUndefined({
+      id: makeId('fent'),
+      companyId: params.companyId,
+      type: params.type,
+      category: params.category,
+      title: params.title,
+      amount: roundCurrency(params.amount),
+      currency: params.currency || 'EGP',
+      date: params.date,
+      status: 'paid' as FinanceEntryStatus,
+      clientId: params.clientId,
+      projectId: params.projectId,
+      paymentMethod: params.paymentMethod,
+      notes: params.notes,
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      createdBy: actor.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    state.financeEntries.unshift(created);
+    persistState(['financeEntries']);
+  },
+
+  async _deleteLinkedFinanceEntries(sourceType: FinanceSourceType, sourceId: string): Promise<void> {
+    const state = readState();
+    const before = state.financeEntries.length;
+    state.financeEntries = state.financeEntries.filter(
+      e => !(e.sourceType === sourceType && e.sourceId === sourceId)
+    );
+    if (state.financeEntries.length !== before) {
+      persistState(['financeEntries']);
+    }
+  },
+
+  async getFinanceEntries(companyId?: string | null, actor?: User | null): Promise<FinanceEntry[]> {
+    assertSuperAdminActor(actor);
+    return sortByIsoDesc(filterByCompany(readState().financeEntries, companyId), e => e.date || e.createdAt);
+  },
+
+  subscribeFinanceEntries(
+    callback: (entries: FinanceEntry[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeEntries', () => {
+      callback(
+        sortByIsoDesc(filterByCompany(readState().financeEntries, companyId), e => e.date || e.createdAt)
+      );
+    });
+  },
+
+  async createFinanceEntry(
+    entryData: Omit<FinanceEntry, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
+    actor: User
+  ): Promise<FinanceEntry> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(entryData.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('يجب أن يكون مبلغ الحركة المالية أكبر من صفر.');
+    }
+    if (!entryData.title?.trim()) {
+      throw new Error('عنوان الحركة المالية مطلوب.');
+    }
+
+    const state = readState();
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(entryData.companyId, safeActor);
+    const created: FinanceEntry = stripUndefined({
+      id: makeId('fent'),
+      ...entryData,
+      companyId: targetCompanyId,
+      title: entryData.title.trim(),
+      category: (entryData.category || 'أخرى').trim(),
+      amount,
+      currency: (entryData.currency || 'EGP').trim(),
+      date: (entryData.date || formatLocalDate(new Date())).slice(0, 10),
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+    state.financeEntries.unshift(created);
+    persistState(['financeEntries']);
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Created',
+      target: 'سجل مالي (مقيد للمدير الأعلى)',
+      targetId: created.id,
+      timestamp: now,
+      metadata: 'عملية مالية مقيدة الصلاحية',
+    });
+
+    return created;
+  },
+
+  async updateFinanceEntry(
+    entryId: string,
+    partial: Partial<Omit<FinanceEntry, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    if (partial.amount !== undefined) {
+      const nextAmount = roundCurrency(Number(partial.amount));
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+        throw new Error('يجب أن يكون مبلغ الحركة المالية أكبر من صفر.');
+      }
+      partial = { ...partial, amount: nextAmount };
+    }
+
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeEntries.find(e => e.id === entryId);
+    const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+
+    state.financeEntries = state.financeEntries.map(e =>
+      e.id === entryId ? stripUndefined({ ...e, ...safePartial, updatedAt: now }) : e
+    );
+    persistState(['financeEntries']);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || partial.companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Updated',
+      target: 'سجل مالي (مقيد للمدير الأعلى)',
+      targetId: entryId,
+      timestamp: now,
+      metadata: 'تحديث عملية مالية مقيدة الصلاحية',
+    });
+  },
+
+  async deleteFinanceEntry(entryId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeEntries.find(e => e.id === entryId);
+    state.financeEntries = state.financeEntries.filter(e => e.id !== entryId);
+    persistState(['financeEntries']);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Deleted',
+      target: 'سجل مالي (مقيد للمدير الأعلى)',
+      targetId: entryId,
+      timestamp: now,
+      metadata: 'حذف عملية مالية مقيدة الصلاحية',
+    });
+  },
+
+  async getFinanceSalaries(companyId?: string | null, actor?: User | null): Promise<FinanceSalary[]> {
+    assertSuperAdminActor(actor);
+    return sortByIsoDesc(filterByCompany(readState().financeSalaries, companyId), s => s.month || s.createdAt);
+  },
+
+  subscribeFinanceSalaries(
+    callback: (salaries: FinanceSalary[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeSalaries', () => {
+      callback(
+        sortByIsoDesc(filterByCompany(readState().financeSalaries, companyId), s => s.month || s.createdAt)
+      );
+    });
+  },
+
+  async createFinanceSalary(
+    salaryData: Omit<FinanceSalary, 'id' | 'netSalary' | 'createdBy' | 'createdAt' | 'updatedAt'> & {
+      netSalary?: number;
+    },
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<FinanceSalary> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(salaryData.companyId, safeActor);
+    const baseSalary = roundCurrency(Math.max(0, Number(salaryData.baseSalary) || 0));
+    const bonus = roundCurrency(Math.max(0, Number(salaryData.bonus) || 0));
+    const deductions = roundCurrency(Math.max(0, Number(salaryData.deductions) || 0));
+    const netSalary = computeSalaryNet(baseSalary, bonus, deductions);
+
+    const created: FinanceSalary = stripUndefined({
+      id: makeId('fsal'),
+      companyId: targetCompanyId,
+      employeeId: salaryData.employeeId,
+      employeeName: salaryData.employeeName,
+      month: salaryData.month,
+      baseSalary,
+      bonus,
+      deductions,
+      netSalary,
+      currency: (salaryData.currency || 'EGP').trim(),
+      status: salaryData.status,
+      paidAt: salaryData.status === 'paid' ? salaryData.paidAt || formatLocalDate(new Date()) : salaryData.paidAt,
+      notes: salaryData.notes,
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    state.financeSalaries.unshift(created);
+    persistState(['financeSalaries']);
+
+    if (options?.syncFinanceEntry && created.status === 'paid' && netSalary > 0) {
+      await this._syncLinkedFinanceEntry(
+        {
+          sourceType: 'salary',
+          sourceId: created.id,
+          companyId: targetCompanyId,
+          type: 'expense',
+          category: 'رواتب',
+          title: `راتب ${created.employeeName} (${created.month})`,
+          amount: netSalary,
+          currency: created.currency,
+          date: (created.paidAt || formatLocalDate(new Date())).slice(0, 10),
+          paymentMethod: 'تحويل بنكي',
+          notes: created.notes,
+        },
+        safeActor
+      );
+    }
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: created.status === 'paid' ? 'Salary Paid' : 'Salary Created',
+      target: 'سجل رواتب (مقيد للمدير الأعلى)',
+      targetId: created.id,
+      timestamp: now,
+      metadata: 'عملية رواتب مقيدة الصلاحية',
+    });
+
+    return created;
+  },
+
+  async updateFinanceSalary(
+    salaryId: string,
+    partial: Partial<Omit<FinanceSalary, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeSalaries.find(s => s.id === salaryId);
+    const baseSalary = roundCurrency(Math.max(0, Number(partial.baseSalary ?? existing?.baseSalary ?? 0)));
+    const bonus = roundCurrency(Math.max(0, Number(partial.bonus ?? existing?.bonus ?? 0)));
+    const deductions = roundCurrency(Math.max(0, Number(partial.deductions ?? existing?.deductions ?? 0)));
+    const netSalary = computeSalaryNet(baseSalary, bonus, deductions);
+    const nextStatus = partial.status ?? existing?.status ?? 'pending';
+    const nextPaidAt =
+      nextStatus === 'paid' ? partial.paidAt || existing?.paidAt || formatLocalDate(new Date()) : undefined;
+
+    const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+    state.financeSalaries = state.financeSalaries.map(s =>
+      s.id === salaryId
+        ? stripUndefined({
+            ...s,
+            ...safePartial,
+            baseSalary,
+            bonus,
+            deductions,
+            netSalary,
+            status: nextStatus,
+            paidAt: nextPaidAt,
+            updatedAt: now,
+          })
+        : s
+    );
+    persistState(['financeSalaries']);
+
+    const targetCompanyId = resolveFinanceCompanyId(existing?.companyId || partial.companyId, safeActor);
+
+    if (options?.syncFinanceEntry) {
+      if (nextStatus === 'paid' && netSalary > 0) {
+        await this._syncLinkedFinanceEntry(
+          {
+            sourceType: 'salary',
+            sourceId: salaryId,
+            companyId: targetCompanyId,
+            type: 'expense',
+            category: 'رواتب',
+            title: `راتب ${partial.employeeName || existing?.employeeName || ''} (${partial.month || existing?.month || ''})`,
+            amount: netSalary,
+            currency: partial.currency || existing?.currency || 'EGP',
+            date: (nextPaidAt || formatLocalDate(new Date())).slice(0, 10),
+            paymentMethod: 'تحويل بنكي',
+            notes: partial.notes ?? existing?.notes,
+          },
+          safeActor
+        );
+      } else if (nextStatus === 'pending') {
+        await this._deleteLinkedFinanceEntries('salary', salaryId);
+      }
+    }
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: nextStatus === 'paid' ? 'Salary Paid' : 'Salary Updated',
+      target: 'سجل رواتب (مقيد للمدير الأعلى)',
+      targetId: salaryId,
+      timestamp: now,
+      metadata: 'تحديث رواتب مقيد الصلاحية',
+    });
+  },
+
+  async deleteFinanceSalary(salaryId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeSalaries.find(s => s.id === salaryId);
+    state.financeSalaries = state.financeSalaries.filter(s => s.id !== salaryId);
+    persistState(['financeSalaries']);
+    await this._deleteLinkedFinanceEntries('salary', salaryId);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Salary Deleted',
+      target: 'سجل رواتب (مقيد للمدير الأعلى)',
+      targetId: salaryId,
+      timestamp: now,
+      metadata: 'حذف سجل رواتب مقيد الصلاحية',
+    });
+  },
+
+  async getFinanceInvoices(companyId?: string | null, actor?: User | null): Promise<FinanceInvoice[]> {
+    assertSuperAdminActor(actor);
+    return sortByIsoDesc(filterByCompany(readState().financeInvoices, companyId), inv => inv.issueDate || inv.createdAt);
+  },
+
+  subscribeFinanceInvoices(
+    callback: (invoices: FinanceInvoice[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeInvoices', () => {
+      callback(
+        sortByIsoDesc(filterByCompany(readState().financeInvoices, companyId), inv => inv.issueDate || inv.createdAt)
+      );
+    });
+  },
+
+  async createFinanceInvoice(
+    invoiceData: Omit<
+      FinanceInvoice,
+      'id' | 'subtotal' | 'total' | 'createdBy' | 'createdAt' | 'updatedAt'
+    > & { subtotal?: number; total?: number },
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<FinanceInvoice> {
+    const safeActor = assertSuperAdminActor(actor);
+    if (!Array.isArray(invoiceData.items) || invoiceData.items.length === 0) {
+      throw new Error('يجب إضافة بند واحد على الأقل في الفاتورة.');
+    }
+    if (!invoiceData.invoiceNumber?.trim()) {
+      throw new Error('رقم الفاتورة مطلوب.');
+    }
+
+    const state = readState();
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(invoiceData.companyId, safeActor);
+    const taxPercent = Math.min(100, Math.max(0, Number(invoiceData.taxPercent) || 0));
+    const { subtotal, total } = computeInvoiceTotals(invoiceData.items, taxPercent);
+    const amountPaid = roundCurrency(Math.min(total, Math.max(0, Number(invoiceData.amountPaid) || 0)));
+    const nextStatus: FinanceInvoiceStatus =
+      invoiceData.status === 'cancelled'
+        ? 'cancelled'
+        : total > 0 && amountPaid >= total
+          ? 'paid'
+          : amountPaid > 0 && invoiceData.status !== 'draft'
+            ? 'partial'
+            : invoiceData.status;
+
+    const created: FinanceInvoice = stripUndefined({
+      id: makeId('finv'),
+      companyId: targetCompanyId,
+      invoiceNumber: invoiceData.invoiceNumber.trim(),
+      clientId: invoiceData.clientId,
+      clientName: invoiceData.clientName,
+      projectId: invoiceData.projectId,
+      issueDate: (invoiceData.issueDate || formatLocalDate(new Date())).slice(0, 10),
+      dueDate: (invoiceData.dueDate || formatLocalDate(new Date())).slice(0, 10),
+      items: invoiceData.items,
+      subtotal,
+      taxPercent,
+      total,
+      amountPaid,
+      currency: (invoiceData.currency || 'EGP').trim(),
+      status: nextStatus,
+      notes: invoiceData.notes,
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    state.financeInvoices.unshift(created);
+    persistState(['financeInvoices']);
+
+    if (options?.syncFinanceEntry && amountPaid > 0 && nextStatus !== 'cancelled') {
+      await this._syncLinkedFinanceEntry(
+        {
+          sourceType: 'invoice',
+          sourceId: created.id,
+          companyId: targetCompanyId,
+          type: 'income',
+          category: 'عملاء',
+          title: `تحصيل فاتورة ${created.invoiceNumber} — ${created.clientName}`,
+          amount: amountPaid,
+          currency: created.currency,
+          date: formatLocalDate(new Date()),
+          clientId: created.clientId,
+          projectId: created.projectId,
+          paymentMethod: 'تحويل بنكي',
+          notes: created.notes,
+        },
+        safeActor
+      );
+    }
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Invoice Created',
+      target: 'فاتورة مالية (مقيدة للمدير الأعلى)',
+      targetId: created.id,
+      timestamp: now,
+      metadata: 'إنشاء فاتورة مقيدة الصلاحية',
+    });
+
+    return created;
+  },
+
+  async updateFinanceInvoice(
+    invoiceId: string,
+    partial: Partial<Omit<FinanceInvoice, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeInvoices.find(inv => inv.id === invoiceId);
+    const items = partial.items ?? existing?.items ?? [];
+    const taxPercent = Math.min(100, Math.max(0, Number(partial.taxPercent ?? existing?.taxPercent ?? 0)));
+    const { subtotal, total } = computeInvoiceTotals(items, taxPercent);
+    const amountPaid = roundCurrency(Math.min(total, Math.max(0, Number(partial.amountPaid ?? existing?.amountPaid ?? 0))));
+    const rawStatus: FinanceInvoiceStatus = partial.status ?? existing?.status ?? 'sent';
+    const nextStatus: FinanceInvoiceStatus =
+      rawStatus === 'cancelled'
+        ? 'cancelled'
+        : total > 0 && amountPaid >= total
+          ? 'paid'
+          : amountPaid > 0 && rawStatus !== 'draft'
+            ? 'partial'
+            : rawStatus;
+
+    const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+    state.financeInvoices = state.financeInvoices.map(inv =>
+      inv.id === invoiceId
+        ? stripUndefined({
+            ...inv,
+            ...safePartial,
+            items,
+            taxPercent,
+            subtotal,
+            total,
+            amountPaid,
+            status: nextStatus,
+            updatedAt: now,
+          })
+        : inv
+    );
+    persistState(['financeInvoices']);
+
+    const targetCompanyId = resolveFinanceCompanyId(existing?.companyId || partial.companyId, safeActor);
+
+    if (options?.syncFinanceEntry) {
+      if (amountPaid > 0 && nextStatus !== 'cancelled') {
+        await this._syncLinkedFinanceEntry(
+          {
+            sourceType: 'invoice',
+            sourceId: invoiceId,
+            companyId: targetCompanyId,
+            type: 'income',
+            category: 'عملاء',
+            title: `تحصيل فاتورة ${partial.invoiceNumber || existing?.invoiceNumber || ''} — ${partial.clientName || existing?.clientName || ''}`,
+            amount: amountPaid,
+            currency: partial.currency || existing?.currency || 'EGP',
+            date: formatLocalDate(new Date()),
+            clientId: partial.clientId ?? existing?.clientId,
+            projectId: partial.projectId ?? existing?.projectId,
+            paymentMethod: 'تحويل بنكي',
+            notes: partial.notes ?? existing?.notes,
+          },
+          safeActor
+        );
+      } else if (nextStatus === 'cancelled' || amountPaid === 0) {
+        await this._deleteLinkedFinanceEntries('invoice', invoiceId);
+      }
+    }
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Invoice Updated',
+      target: 'فاتورة مالية (مقيدة للمدير الأعلى)',
+      targetId: invoiceId,
+      timestamp: now,
+      metadata: 'تحديث فاتورة مقيدة الصلاحية',
+    });
+  },
+
+  async deleteFinanceInvoice(invoiceId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeInvoices.find(inv => inv.id === invoiceId);
+    state.financeInvoices = state.financeInvoices.filter(inv => inv.id !== invoiceId);
+    persistState(['financeInvoices']);
+    await this._deleteLinkedFinanceEntries('invoice', invoiceId);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Invoice Deleted',
+      target: 'فاتورة مالية (مقيد للمدير الأعلى)',
+      targetId: invoiceId,
+      timestamp: now,
+      metadata: 'حذف فاتورة مقيدة الصلاحية',
     });
   },
 };

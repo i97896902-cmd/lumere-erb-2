@@ -32,14 +32,25 @@ import {
   Equipment,
   EquipmentHistory,
   Company,
+  FinanceEntry,
+  FinanceSalary,
+  FinanceInvoice,
+  FinanceSourceType,
 } from '../../types';
 import {
   DEFAULT_SUBSIDIARY_ID,
   PARENT_COMPANY_ID,
   SUGGESTED_DEPARTMENTS_BY_COMPANY,
 } from '../../config/companies';
-import { canAssignRole, getUserCompanyId, isPendingStatus, normalizeRole } from '../../utils/rbac';
-import { stripUndefined } from '../../utils/sanitize';
+import {
+  canAssignRole,
+  getUserCompanyId,
+  isPendingStatus,
+  isSuperAdmin,
+  normalizeRole,
+} from '../../utils/rbac';
+import { computeInvoiceTotals, computeSalaryNet, roundCurrency } from '../../utils/finance';
+import { formatLocalDate, stripUndefined } from '../../utils/sanitize';
 import { LocalDataService } from './localDataService';
 import { N8nService } from '../integrations/n8nService';
 
@@ -54,6 +65,9 @@ const PROJECTS_COLLECTION = 'projects';
 const EQUIPMENT_COLLECTION = 'equipment';
 const EQUIPMENT_HISTORY_COLLECTION = 'equipmentHistory';
 const REPORTS_COLLECTION = 'reports';
+const FINANCE_ENTRIES_COLLECTION = 'finance_entries';
+const FINANCE_SALARIES_COLLECTION = 'finance_salaries';
+const FINANCE_INVOICES_COLLECTION = 'finance_invoices';
 
 export interface StoredReport {
   id: string;
@@ -93,6 +107,21 @@ function resolveDocCompanyId(explicitCompanyId: string | undefined, actor?: User
     if (actorCid !== PARENT_COMPANY_ID) return actorCid;
   }
   return DEFAULT_SUBSIDIARY_ID;
+}
+
+function assertSuperAdminActor(actor?: User | null): User {
+  if (!actor || !isSuperAdmin(actor)) {
+    throw new Error('صلاحية مرفوضة: إدارة الأموال والحسابات متاحة لمدير المجموعة الأعلى فقط.');
+  }
+  return actor;
+}
+
+function resolveFinanceCompanyId(explicitCompanyId: string | undefined, actor: User): string {
+  const resolved = resolveDocCompanyId(explicitCompanyId, actor);
+  if (!resolved || resolved === PARENT_COMPANY_ID) {
+    return DEFAULT_SUBSIDIARY_ID;
+  }
+  return resolved;
 }
 
 export const FirestoreDataService = {
@@ -1526,6 +1555,749 @@ export const FirestoreDataService = {
       });
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `${USERS_COLLECTION}/${userId}`);
+    }
+  },
+
+  // ==========================================
+  // FINANCE (SUPER_ADMIN ONLY)
+  // ==========================================
+  async _syncLinkedFinanceEntry(
+    params: {
+      sourceType: FinanceSourceType;
+      sourceId: string;
+      companyId: string;
+      type: 'income' | 'expense';
+      category: string;
+      title: string;
+      amount: number;
+      currency: string;
+      date: string;
+      clientId?: string;
+      projectId?: string;
+      paymentMethod?: string;
+      notes?: string;
+    },
+    actor: User
+  ): Promise<void> {
+    const existingSnap = await getDocs(
+      query(collection(db, FINANCE_ENTRIES_COLLECTION), where('sourceId', '==', params.sourceId))
+    );
+    const matchingDoc = existingSnap.docs.find(
+      d => (d.data() as FinanceEntry).sourceType === params.sourceType
+    );
+    const now = new Date().toISOString();
+
+    if (matchingDoc) {
+      await updateDoc(
+        doc(db, FINANCE_ENTRIES_COLLECTION, matchingDoc.id),
+        stripUndefined({
+          companyId: params.companyId,
+          type: params.type,
+          category: params.category,
+          title: params.title,
+          amount: roundCurrency(params.amount),
+          currency: params.currency || 'EGP',
+          date: params.date,
+          status: 'paid',
+          clientId: params.clientId,
+          projectId: params.projectId,
+          paymentMethod: params.paymentMethod,
+          notes: params.notes,
+          updatedAt: now,
+        })
+      );
+      return;
+    }
+
+    const payload = stripUndefined({
+      companyId: params.companyId,
+      type: params.type,
+      category: params.category,
+      title: params.title,
+      amount: roundCurrency(params.amount),
+      currency: params.currency || 'EGP',
+      date: params.date,
+      status: 'paid',
+      clientId: params.clientId,
+      projectId: params.projectId,
+      paymentMethod: params.paymentMethod,
+      notes: params.notes,
+      sourceType: params.sourceType,
+      sourceId: params.sourceId,
+      createdBy: actor.id,
+      createdAt: now,
+      updatedAt: now,
+    } satisfies Omit<FinanceEntry, 'id'>);
+
+    await addDoc(collection(db, FINANCE_ENTRIES_COLLECTION), payload);
+  },
+
+  async _deleteLinkedFinanceEntries(sourceType: FinanceSourceType, sourceId: string): Promise<void> {
+    const existingSnap = await getDocs(
+      query(collection(db, FINANCE_ENTRIES_COLLECTION), where('sourceId', '==', sourceId))
+    );
+    const targets = existingSnap.docs.filter(
+      d => (d.data() as FinanceEntry).sourceType === sourceType
+    );
+    for (const targetDoc of targets) {
+      await deleteDoc(doc(db, FINANCE_ENTRIES_COLLECTION, targetDoc.id));
+    }
+  },
+
+  async getFinanceEntries(companyId?: string | null, actor?: User | null): Promise<FinanceEntry[]> {
+    assertSuperAdminActor(actor);
+    try {
+      const q = buildCompanyScopedQuery(FINANCE_ENTRIES_COLLECTION, companyId);
+      const snap = await getDocs(q);
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceEntry));
+      return sortByIsoDesc(list, e => e.date || e.createdAt);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_ENTRIES_COLLECTION);
+    }
+  },
+
+  subscribeFinanceEntries(
+    callback: (entries: FinanceEntry[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    const q = buildCompanyScopedQuery(FINANCE_ENTRIES_COLLECTION, companyId);
+    return onSnapshot(
+      q,
+      snap => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceEntry));
+        callback(sortByIsoDesc(list, e => e.date || e.createdAt));
+      },
+      err => {
+        if (!auth.currentUser) return;
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          callback([]);
+          return;
+        }
+        console.warn('Finance entries listener warning:', err);
+        callback([]);
+      }
+    );
+  },
+
+  async createFinanceEntry(
+    entryData: Omit<FinanceEntry, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
+    actor: User
+  ): Promise<FinanceEntry> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(entryData.amount));
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('يجب أن يكون مبلغ الحركة المالية أكبر من صفر.');
+    }
+    if (!entryData.title?.trim()) {
+      throw new Error('عنوان الحركة المالية مطلوب.');
+    }
+
+    try {
+      const now = new Date().toISOString();
+      const targetCompanyId = resolveFinanceCompanyId(entryData.companyId, safeActor);
+      const payload = stripUndefined({
+        ...entryData,
+        companyId: targetCompanyId,
+        title: entryData.title.trim(),
+        category: (entryData.category || 'أخرى').trim(),
+        amount,
+        currency: (entryData.currency || 'EGP').trim(),
+        date: (entryData.date || formatLocalDate(new Date())).slice(0, 10),
+        createdBy: safeActor.id,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const docRef = await addDoc(collection(db, FINANCE_ENTRIES_COLLECTION), payload);
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Finance Entry Created',
+          target: 'سجل مالي (مقيد للمدير الأعلى)',
+          targetId: docRef.id,
+          timestamp: now,
+          metadata: 'عملية مالية مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking finance activity log warning:', logErr);
+      }
+
+      return { id: docRef.id, ...payload };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, FINANCE_ENTRIES_COLLECTION);
+    }
+  },
+
+  async updateFinanceEntry(
+    entryId: string,
+    partial: Partial<Omit<FinanceEntry, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    if (partial.amount !== undefined) {
+      const nextAmount = roundCurrency(Number(partial.amount));
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+        throw new Error('يجب أن يكون مبلغ الحركة المالية أكبر من صفر.');
+      }
+      partial = { ...partial, amount: nextAmount };
+    }
+
+    try {
+      const now = new Date().toISOString();
+      const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+      await updateDoc(
+        doc(db, FINANCE_ENTRIES_COLLECTION, entryId),
+        stripUndefined({
+          ...safePartial,
+          updatedAt: now,
+        })
+      );
+
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(partial.companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Finance Entry Updated',
+          target: 'سجل مالي (مقيد للمدير الأعلى)',
+          targetId: entryId,
+          timestamp: now,
+          metadata: 'تحديث عملية مالية مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking finance activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${FINANCE_ENTRIES_COLLECTION}/${entryId}`);
+    }
+  },
+
+  async deleteFinanceEntry(entryId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    try {
+      const now = new Date().toISOString();
+      await deleteDoc(doc(db, FINANCE_ENTRIES_COLLECTION, entryId));
+
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Finance Entry Deleted',
+          target: 'سجل مالي (مقيد للمدير الأعلى)',
+          targetId: entryId,
+          timestamp: now,
+          metadata: 'حذف عملية مالية مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking finance activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `${FINANCE_ENTRIES_COLLECTION}/${entryId}`);
+    }
+  },
+
+  async getFinanceSalaries(companyId?: string | null, actor?: User | null): Promise<FinanceSalary[]> {
+    assertSuperAdminActor(actor);
+    try {
+      const q = buildCompanyScopedQuery(FINANCE_SALARIES_COLLECTION, companyId);
+      const snap = await getDocs(q);
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceSalary));
+      return sortByIsoDesc(list, s => s.month || s.createdAt);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_SALARIES_COLLECTION);
+    }
+  },
+
+  subscribeFinanceSalaries(
+    callback: (salaries: FinanceSalary[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    const q = buildCompanyScopedQuery(FINANCE_SALARIES_COLLECTION, companyId);
+    return onSnapshot(
+      q,
+      snap => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceSalary));
+        callback(sortByIsoDesc(list, s => s.month || s.createdAt));
+      },
+      err => {
+        if (!auth.currentUser) return;
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          callback([]);
+          return;
+        }
+        console.warn('Finance salaries listener warning:', err);
+        callback([]);
+      }
+    );
+  },
+
+  async createFinanceSalary(
+    salaryData: Omit<FinanceSalary, 'id' | 'netSalary' | 'createdBy' | 'createdAt' | 'updatedAt'> & {
+      netSalary?: number;
+    },
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<FinanceSalary> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(salaryData.companyId, safeActor);
+    const baseSalary = roundCurrency(Math.max(0, Number(salaryData.baseSalary) || 0));
+    const bonus = roundCurrency(Math.max(0, Number(salaryData.bonus) || 0));
+    const deductions = roundCurrency(Math.max(0, Number(salaryData.deductions) || 0));
+    const netSalary = computeSalaryNet(baseSalary, bonus, deductions);
+
+    try {
+      const payload = stripUndefined({
+        companyId: targetCompanyId,
+        employeeId: salaryData.employeeId,
+        employeeName: salaryData.employeeName,
+        month: salaryData.month,
+        baseSalary,
+        bonus,
+        deductions,
+        netSalary,
+        currency: (salaryData.currency || 'EGP').trim(),
+        status: salaryData.status,
+        paidAt: salaryData.status === 'paid' ? salaryData.paidAt || formatLocalDate(new Date()) : salaryData.paidAt,
+        notes: salaryData.notes,
+        createdBy: safeActor.id,
+        createdAt: now,
+        updatedAt: now,
+      } satisfies Omit<FinanceSalary, 'id'>);
+
+      const docRef = await addDoc(collection(db, FINANCE_SALARIES_COLLECTION), payload);
+
+      if (options?.syncFinanceEntry && payload.status === 'paid' && netSalary > 0) {
+        await this._syncLinkedFinanceEntry(
+          {
+            sourceType: 'salary',
+            sourceId: docRef.id,
+            companyId: targetCompanyId,
+            type: 'expense',
+            category: 'رواتب',
+            title: `راتب ${payload.employeeName} (${payload.month})`,
+            amount: netSalary,
+            currency: payload.currency,
+            date: (payload.paidAt || formatLocalDate(new Date())).slice(0, 10),
+            paymentMethod: 'تحويل بنكي',
+            notes: payload.notes,
+          },
+          safeActor
+        );
+      }
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: payload.status === 'paid' ? 'Salary Paid' : 'Salary Created',
+          target: 'سجل رواتب (مقيد للمدير الأعلى)',
+          targetId: docRef.id,
+          timestamp: now,
+          metadata: 'عملية رواتب مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking salary activity log warning:', logErr);
+      }
+
+      return { id: docRef.id, ...payload };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, FINANCE_SALARIES_COLLECTION);
+    }
+  },
+
+  async updateFinanceSalary(
+    salaryId: string,
+    partial: Partial<Omit<FinanceSalary, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+
+    try {
+      const salaryRef = doc(db, FINANCE_SALARIES_COLLECTION, salaryId);
+      const existingSnap = await getDoc(salaryRef);
+      const existingData = (existingSnap.exists() ? existingSnap.data() : {}) as Partial<FinanceSalary>;
+
+      const baseSalary = roundCurrency(
+        Math.max(0, Number(partial.baseSalary ?? existingData.baseSalary ?? 0))
+      );
+      const bonus = roundCurrency(Math.max(0, Number(partial.bonus ?? existingData.bonus ?? 0)));
+      const deductions = roundCurrency(
+        Math.max(0, Number(partial.deductions ?? existingData.deductions ?? 0))
+      );
+      const netSalary = computeSalaryNet(baseSalary, bonus, deductions);
+      const nextStatus = partial.status ?? existingData.status ?? 'pending';
+      const nextPaidAt =
+        nextStatus === 'paid'
+          ? partial.paidAt || existingData.paidAt || formatLocalDate(new Date())
+          : undefined;
+
+      const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+      await updateDoc(
+        salaryRef,
+        stripUndefined({
+          ...safePartial,
+          baseSalary,
+          bonus,
+          deductions,
+          netSalary,
+          status: nextStatus,
+          paidAt: nextPaidAt,
+          updatedAt: now,
+        })
+      );
+
+      const targetCompanyId = resolveFinanceCompanyId(
+        existingData.companyId || partial.companyId,
+        safeActor
+      );
+
+      if (options?.syncFinanceEntry) {
+        if (nextStatus === 'paid' && netSalary > 0) {
+          await this._syncLinkedFinanceEntry(
+            {
+              sourceType: 'salary',
+              sourceId: salaryId,
+              companyId: targetCompanyId,
+              type: 'expense',
+              category: 'رواتب',
+              title: `راتب ${partial.employeeName || existingData.employeeName || ''} (${partial.month || existingData.month || ''})`,
+              amount: netSalary,
+              currency: partial.currency || existingData.currency || 'EGP',
+              date: (nextPaidAt || formatLocalDate(new Date())).slice(0, 10),
+              paymentMethod: 'تحويل بنكي',
+              notes: partial.notes ?? existingData.notes,
+            },
+            safeActor
+          );
+        } else if (nextStatus === 'pending') {
+          await this._deleteLinkedFinanceEntries('salary', salaryId);
+        }
+      }
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: nextStatus === 'paid' ? 'Salary Paid' : 'Salary Updated',
+          target: 'سجل رواتب (مقيد للمدير الأعلى)',
+          targetId: salaryId,
+          timestamp: now,
+          metadata: 'تحديث رواتب مقيد الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking salary activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${FINANCE_SALARIES_COLLECTION}/${salaryId}`);
+    }
+  },
+
+  async deleteFinanceSalary(salaryId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    try {
+      const now = new Date().toISOString();
+      await deleteDoc(doc(db, FINANCE_SALARIES_COLLECTION, salaryId));
+      await this._deleteLinkedFinanceEntries('salary', salaryId);
+
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Salary Deleted',
+          target: 'سجل رواتب (مقيد للمدير الأعلى)',
+          targetId: salaryId,
+          timestamp: now,
+          metadata: 'حذف سجل رواتب مقيد الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking salary activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `${FINANCE_SALARIES_COLLECTION}/${salaryId}`);
+    }
+  },
+
+  async getFinanceInvoices(companyId?: string | null, actor?: User | null): Promise<FinanceInvoice[]> {
+    assertSuperAdminActor(actor);
+    try {
+      const q = buildCompanyScopedQuery(FINANCE_INVOICES_COLLECTION, companyId);
+      const snap = await getDocs(q);
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceInvoice));
+      return sortByIsoDesc(list, inv => inv.issueDate || inv.createdAt);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_INVOICES_COLLECTION);
+    }
+  },
+
+  subscribeFinanceInvoices(
+    callback: (invoices: FinanceInvoice[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    const q = buildCompanyScopedQuery(FINANCE_INVOICES_COLLECTION, companyId);
+    return onSnapshot(
+      q,
+      snap => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceInvoice));
+        callback(sortByIsoDesc(list, inv => inv.issueDate || inv.createdAt));
+      },
+      err => {
+        if (!auth.currentUser) return;
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          callback([]);
+          return;
+        }
+        console.warn('Finance invoices listener warning:', err);
+        callback([]);
+      }
+    );
+  },
+
+  async createFinanceInvoice(
+    invoiceData: Omit<
+      FinanceInvoice,
+      'id' | 'subtotal' | 'total' | 'createdBy' | 'createdAt' | 'updatedAt'
+    > & { subtotal?: number; total?: number },
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<FinanceInvoice> {
+    const safeActor = assertSuperAdminActor(actor);
+    if (!Array.isArray(invoiceData.items) || invoiceData.items.length === 0) {
+      throw new Error('يجب إضافة بند واحد على الأقل في الفاتورة.');
+    }
+    if (!invoiceData.invoiceNumber?.trim()) {
+      throw new Error('رقم الفاتورة مطلوب.');
+    }
+
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(invoiceData.companyId, safeActor);
+    const taxPercent = Math.min(100, Math.max(0, Number(invoiceData.taxPercent) || 0));
+    const { subtotal, total } = computeInvoiceTotals(invoiceData.items, taxPercent);
+    const amountPaid = roundCurrency(Math.min(total, Math.max(0, Number(invoiceData.amountPaid) || 0)));
+    const nextStatus =
+      invoiceData.status === 'cancelled'
+        ? 'cancelled'
+        : total > 0 && amountPaid >= total
+          ? 'paid'
+          : amountPaid > 0 && invoiceData.status !== 'draft'
+            ? 'partial'
+            : invoiceData.status;
+
+    try {
+      const payload = stripUndefined({
+        companyId: targetCompanyId,
+        invoiceNumber: invoiceData.invoiceNumber.trim(),
+        clientId: invoiceData.clientId,
+        clientName: invoiceData.clientName,
+        projectId: invoiceData.projectId,
+        issueDate: (invoiceData.issueDate || formatLocalDate(new Date())).slice(0, 10),
+        dueDate: (invoiceData.dueDate || formatLocalDate(new Date())).slice(0, 10),
+        items: invoiceData.items,
+        subtotal,
+        taxPercent,
+        total,
+        amountPaid,
+        currency: (invoiceData.currency || 'EGP').trim(),
+        status: nextStatus,
+        notes: invoiceData.notes,
+        createdBy: safeActor.id,
+        createdAt: now,
+        updatedAt: now,
+      } satisfies Omit<FinanceInvoice, 'id'>);
+
+      const docRef = await addDoc(collection(db, FINANCE_INVOICES_COLLECTION), payload);
+
+      if (options?.syncFinanceEntry && amountPaid > 0 && nextStatus !== 'cancelled') {
+        await this._syncLinkedFinanceEntry(
+          {
+            sourceType: 'invoice',
+            sourceId: docRef.id,
+            companyId: targetCompanyId,
+            type: 'income',
+            category: 'عملاء',
+            title: `تحصيل فاتورة ${payload.invoiceNumber} — ${payload.clientName}`,
+            amount: amountPaid,
+            currency: payload.currency,
+            date: formatLocalDate(new Date()),
+            clientId: payload.clientId,
+            projectId: payload.projectId,
+            paymentMethod: 'تحويل بنكي',
+            notes: payload.notes,
+          },
+          safeActor
+        );
+      }
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Invoice Created',
+          target: 'فاتورة مالية (مقيدة للمدير الأعلى)',
+          targetId: docRef.id,
+          timestamp: now,
+          metadata: 'إنشاء فاتورة مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking invoice activity log warning:', logErr);
+      }
+
+      return { id: docRef.id, ...payload };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, FINANCE_INVOICES_COLLECTION);
+    }
+  },
+
+  async updateFinanceInvoice(
+    invoiceId: string,
+    partial: Partial<Omit<FinanceInvoice, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User,
+    options?: { syncFinanceEntry?: boolean }
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+
+    try {
+      const invRef = doc(db, FINANCE_INVOICES_COLLECTION, invoiceId);
+      const existingSnap = await getDoc(invRef);
+      const existingData = (existingSnap.exists() ? existingSnap.data() : {}) as Partial<FinanceInvoice>;
+
+      const items = partial.items ?? existingData.items ?? [];
+      const taxPercent = Math.min(100, Math.max(0, Number(partial.taxPercent ?? existingData.taxPercent ?? 0)));
+      const { subtotal, total } = computeInvoiceTotals(items, taxPercent);
+      const amountPaid = roundCurrency(
+        Math.min(total, Math.max(0, Number(partial.amountPaid ?? existingData.amountPaid ?? 0)))
+      );
+      const rawStatus = partial.status ?? existingData.status ?? 'sent';
+      const nextStatus =
+        rawStatus === 'cancelled'
+          ? 'cancelled'
+          : total > 0 && amountPaid >= total
+            ? 'paid'
+            : amountPaid > 0 && rawStatus !== 'draft'
+              ? 'partial'
+              : rawStatus;
+
+      const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+      await updateDoc(
+        invRef,
+        stripUndefined({
+          ...safePartial,
+          items,
+          taxPercent,
+          subtotal,
+          total,
+          amountPaid,
+          status: nextStatus,
+          updatedAt: now,
+        })
+      );
+
+      const targetCompanyId = resolveFinanceCompanyId(
+        existingData.companyId || partial.companyId,
+        safeActor
+      );
+
+      if (options?.syncFinanceEntry) {
+        if (amountPaid > 0 && nextStatus !== 'cancelled') {
+          await this._syncLinkedFinanceEntry(
+            {
+              sourceType: 'invoice',
+              sourceId: invoiceId,
+              companyId: targetCompanyId,
+              type: 'income',
+              category: 'عملاء',
+              title: `تحصيل فاتورة ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`,
+              amount: amountPaid,
+              currency: partial.currency || existingData.currency || 'EGP',
+              date: formatLocalDate(new Date()),
+              clientId: partial.clientId ?? existingData.clientId,
+              projectId: partial.projectId ?? existingData.projectId,
+              paymentMethod: 'تحويل بنكي',
+              notes: partial.notes ?? existingData.notes,
+            },
+            safeActor
+          );
+        } else if (nextStatus === 'cancelled' || amountPaid === 0) {
+          await this._deleteLinkedFinanceEntries('invoice', invoiceId);
+        }
+      }
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Invoice Updated',
+          target: 'فاتورة مالية (مقيدة للمدير الأعلى)',
+          targetId: invoiceId,
+          timestamp: now,
+          metadata: 'تحديث فاتورة مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking invoice activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${FINANCE_INVOICES_COLLECTION}/${invoiceId}`);
+    }
+  },
+
+  async deleteFinanceInvoice(invoiceId: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    try {
+      const now = new Date().toISOString();
+      await deleteDoc(doc(db, FINANCE_INVOICES_COLLECTION, invoiceId));
+      await this._deleteLinkedFinanceEntries('invoice', invoiceId);
+
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Invoice Deleted',
+          target: 'فاتورة مالية (مقيد للمدير الأعلى)',
+          targetId: invoiceId,
+          timestamp: now,
+          metadata: 'حذف فاتورة مقيدة الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking invoice activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.DELETE, `${FINANCE_INVOICES_COLLECTION}/${invoiceId}`);
     }
   },
 };

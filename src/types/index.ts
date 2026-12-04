@@ -11,6 +11,7 @@ export type TabType =
   | 'projects'
   | 'clients'
   | 'equipment'
+  | 'finance'
   | 'join_requests'
   | 'calendar'
   | 'employees'
@@ -404,6 +405,16 @@ export type ActivityAction =
   | 'Department Updated'
   | 'Comment Added'
   | 'File Uploaded'
+  | 'Finance Entry Created'
+  | 'Finance Entry Updated'
+  | 'Finance Entry Deleted'
+  | 'Salary Created'
+  | 'Salary Updated'
+  | 'Salary Paid'
+  | 'Salary Deleted'
+  | 'Invoice Created'
+  | 'Invoice Updated'
+  | 'Invoice Deleted'
   | 'User Login'
   | 'User Logout';
 
@@ -429,4 +440,86 @@ export interface TaskFilterOptions {
   clientId?: string | 'All';
   projectId?: string | 'All';
   dateFilter: 'all' | 'today' | 'this_week' | 'overdue';
+}
+
+export type FinanceEntryType = 'income' | 'expense';
+export type FinanceEntryStatus = 'paid' | 'pending' | 'overdue' | 'cancelled';
+export type FinanceSourceType = 'salary' | 'invoice';
+
+export interface FinanceEntry {
+  id: string;
+  companyId: string; // lumere | nex-aura | ordark (never 'lumere-group' for a stored doc)
+  type: FinanceEntryType;
+  category: string; // free text + suggested list: رواتب، إيجار، معدات، تسويق، عملاء، مشاريع، أخرى
+  title: string;
+  amount: number; // > 0
+  currency: string; // default 'EGP'
+  date: string; // ISO date of the transaction
+  status: FinanceEntryStatus;
+  clientId?: string;
+  projectId?: string;
+  paymentMethod?: string;
+  notes?: string;
+  sourceType?: FinanceSourceType;
+  sourceId?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type FinanceSalaryStatus = 'pending' | 'paid';
+
+export interface FinanceSalary {
+  id: string;
+  companyId: string;
+  employeeId: string; // users doc id, must belong to the same companyId
+  employeeName: string; // denormalized for export
+  month: string; // 'YYYY-MM'
+  baseSalary: number;
+  bonus: number;
+  deductions: number;
+  netSalary: number; // = baseSalary + bonus - deductions, computed, never negative
+  currency: string;
+  status: FinanceSalaryStatus;
+  paidAt?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceInvoiceItem {
+  description: string;
+  quantity: number;
+  unitPrice: number;
+}
+
+export type FinanceInvoiceStatus =
+  | 'draft'
+  | 'sent'
+  | 'partial'
+  | 'paid'
+  | 'overdue'
+  | 'cancelled';
+
+export interface FinanceInvoice {
+  id: string;
+  companyId: string;
+  invoiceNumber: string; // unique per company, auto-suggest next number
+  clientId: string; // clients doc, same companyId
+  clientName: string;
+  projectId?: string;
+  issueDate: string;
+  dueDate: string;
+  items: FinanceInvoiceItem[];
+  subtotal: number;
+  taxPercent: number;
+  total: number; // computed
+  amountPaid: number;
+  currency: string;
+  status: FinanceInvoiceStatus;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
 }

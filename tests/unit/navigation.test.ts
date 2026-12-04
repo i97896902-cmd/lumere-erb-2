@@ -141,6 +141,23 @@ test('resolveInitialTab preserves authorized deep links on Refresh and enforces 
   });
   assert.equal(forbiddenDeepLink.tab, 'dashboard');
   assert.equal(forbiddenDeepLink.shouldReplaceUrl, true);
+
+  // SUPER_ADMIN opening /finance directly stays on finance; non-super-admin falls back safely
+  const superAdminFinanceRoute = resolveInitialTab({
+    parsedRoute: parseRouteFromUrl('/finance'),
+    defaultTab: getDefaultTabForRole('SUPER_ADMIN', true),
+    canAccess: tab => canAccessTab(superAdmin, tab),
+  });
+  assert.equal(superAdminFinanceRoute.tab, 'finance');
+  assert.equal(superAdminFinanceRoute.shouldReplaceUrl, false);
+
+  const employeeFinanceBlocked = resolveInitialTab({
+    parsedRoute: parseRouteFromUrl('/finance'),
+    defaultTab: getDefaultTabForRole('EMPLOYEE', false),
+    canAccess: tab => canAccessTab(employee, tab),
+  });
+  assert.equal(employeeFinanceBlocked.tab, 'dashboard');
+  assert.equal(employeeFinanceBlocked.shouldReplaceUrl, true);
 });
 
 test('isModifiedClick preserves native Ctrl/Cmd/Shift/middle-click new-tab behavior', () => {

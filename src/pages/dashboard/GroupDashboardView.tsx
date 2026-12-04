@@ -10,6 +10,7 @@ import {
   Globe,
   BarChart3,
   History,
+  Wallet,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -28,6 +29,7 @@ interface GroupDashboardViewProps {
   onEnterCompany: (companyId: string) => void;
   onOpenCompaniesManagement: () => void;
   onOpenReports: () => void;
+  onOpenFinance?: () => void;
 }
 
 export function GroupDashboardView({
@@ -41,6 +43,7 @@ export function GroupDashboardView({
   onEnterCompany,
   onOpenCompaniesManagement,
   onOpenReports,
+  onOpenFinance,
 }: GroupDashboardViewProps) {
   const stats = useMemo(
     () =>
@@ -112,7 +115,19 @@ export function GroupDashboardView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {onOpenFinance && (
+            <Button
+              id="btn-group-open-finance"
+              size="sm"
+              variant="outline"
+              className="bg-emerald-700 border-transparent text-white hover:bg-emerald-800"
+              leftIcon={<Wallet className="w-4 h-4" />}
+              onClick={onOpenFinance}
+            >
+              الأموال والحسابات
+            </Button>
+          )}
           <Button
             size="sm"
             variant="outline"

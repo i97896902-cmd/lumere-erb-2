@@ -102,14 +102,26 @@ async function readUserClaims(fUser: FirebaseUser): Promise<AuthCustomClaims> {
   }
 }
 
+async function checkHasAdminDoc(uid: string): Promise<boolean> {
+  try {
+    const adminSnap = await getDoc(doc(db, 'admins', uid));
+    return adminSnap.exists();
+  } catch {
+    return false;
+  }
+}
+
 function resolveUserProfile(
   snapId: string,
   data: User,
   fUser: FirebaseUser,
-  claims: AuthCustomClaims
+  claims: AuthCustomClaims,
+  hasAdminDoc = false
 ): User {
   const isPrimarySuperAdmin = fUser.email?.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL;
-  const resolvedRole: CanonicalRole = isPrimarySuperAdmin
+  const isElevatedSuperAdmin =
+    isPrimarySuperAdmin || hasAdminDoc || claims.role === 'SUPER_ADMIN';
+  const resolvedRole: CanonicalRole = isElevatedSuperAdmin
     ? 'SUPER_ADMIN'
     : data.role
       ? normalizeRole(data.role, fUser.email)
@@ -150,13 +162,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshCurrentUser = async () => {
     if (!firebaseUser) return;
     try {
-      const tokenClaims = await readUserClaims(firebaseUser);
+      const [tokenClaims, hasAdminDoc] = await Promise.all([
+        readUserClaims(firebaseUser),
+        checkHasAdminDoc(firebaseUser.uid),
+      ]);
       setClaims(tokenClaims);
       const userRef = doc(db, 'users', firebaseUser.uid);
       const snap = await getDoc(userRef);
       if (snap.exists()) {
         const data = snap.data() as User;
-        const normalized = resolveUserProfile(snap.id, data, firebaseUser, tokenClaims);
+        const normalized = resolveUserProfile(
+          snap.id,
+          data,
+          firebaseUser,
+          tokenClaims,
+          hasAdminDoc
+        );
         setCurrentUser(normalized);
         const isTopAdmin = normalized.role === 'SUPER_ADMIN';
         setIsProfileIncomplete(
@@ -176,7 +197,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (fUser) {
         try {
           await testConnection();
-          const tokenClaims = await readUserClaims(fUser);
+          const [tokenClaims, hasAdminDoc] = await Promise.all([
+            readUserClaims(fUser),
+            checkHasAdminDoc(fUser.uid),
+          ]);
           if (active) setClaims(tokenClaims);
 
           const userRef = doc(db, 'users', fUser.uid);
@@ -185,7 +209,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
           if (snap.exists()) {
             const data = snap.data() as User;
-            const normalized = resolveUserProfile(snap.id, data, fUser, tokenClaims);
+            const normalized = resolveUserProfile(snap.id, data, fUser, tokenClaims, hasAdminDoc);
 
             if (
               isPrimarySuperAdmin &&

@@ -318,4 +318,159 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   const nexLogs = await LocalDataService.getActivityLogs('nex-aura');
   assert.ok(nexLogs.length >= 5);
   assert.ok(nexLogs.every(l => l.companyId === 'nex-aura'));
+
+  // =========================================================================
+  // 6. FINANCE (SUPER_ADMIN ONLY, CRUD, PAYROLL/INVOICE SYNC, ZERO LEAKAGE)
+  // =========================================================================
+  const ordarkManagerActor: User = {
+    ...nexManager,
+    id: 'mgr-ordark',
+    companyId: 'ordark',
+    role: 'MANAGER',
+  };
+  const ordarkEmployeeActor: User = {
+    ...nexEmp,
+    id: 'emp-ordark',
+    companyId: 'ordark',
+    role: 'EMPLOYEE',
+  };
+
+  // Non-super-admins are rejected on every finance operation
+  for (const unauthorized of [companyAdminActor, ordarkManagerActor, ordarkEmployeeActor]) {
+    await assert.rejects(() => LocalDataService.getFinanceEntries(null, unauthorized), /صلاحية مرفوضة/);
+    await assert.rejects(
+      () =>
+        LocalDataService.createFinanceEntry(
+          {
+            companyId: 'ordark',
+            type: 'expense',
+            category: 'أخرى',
+            title: 'محاولة غير مصرح بها',
+            amount: 100,
+            currency: 'EGP',
+            date: '2026-03-01',
+            status: 'paid',
+          },
+          unauthorized
+        ),
+      /صلاحية مرفوضة/
+    );
+    await assert.rejects(() => LocalDataService.getFinanceSalaries(null, unauthorized), /صلاحية مرفوضة/);
+    await assert.rejects(() => LocalDataService.getFinanceInvoices(null, unauthorized), /صلاحية مرفوضة/);
+  }
+
+  // Create finance entry as SUPER_ADMIN
+  const manualEntry = await LocalDataService.createFinanceEntry(
+    {
+      companyId: 'nex-aura',
+      type: 'income',
+      category: 'مشاريع',
+      title: 'دفعة أولى مشروع تقني',
+      amount: 15000,
+      currency: 'EGP',
+      date: '2026-03-05',
+      status: 'paid',
+    },
+    superAdmin
+  );
+  assert.equal(manualEntry.companyId, 'nex-aura');
+  await LocalDataService.updateFinanceEntry(manualEntry.id, { amount: 18000 }, superAdmin);
+  const loadedEntriesAfterEdit = await LocalDataService.getFinanceEntries('nex-aura', superAdmin);
+  assert.equal(loadedEntriesAfterEdit.find(e => e.id === manualEntry.id)?.amount, 18000);
+
+  // Create salary and mark paid with sync -> creates 1 linked expense entry (no double counting on re-update)
+  const salaryRecord = await LocalDataService.createFinanceSalary(
+    {
+      companyId: 'nex-aura',
+      employeeId: nexEmp.id,
+      employeeName: nexEmp.displayName,
+      month: '2026-03',
+      baseSalary: 10000,
+      bonus: 2000,
+      deductions: 500,
+      currency: 'EGP',
+      status: 'pending',
+    },
+    superAdmin
+  );
+  assert.equal(salaryRecord.netSalary, 11500);
+
+  await LocalDataService.updateFinanceSalary(
+    salaryRecord.id,
+    { status: 'paid', paidAt: '2026-03-28' },
+    superAdmin,
+    { syncFinanceEntry: true }
+  );
+  await LocalDataService.updateFinanceSalary(
+    salaryRecord.id,
+    { bonus: 3000, status: 'paid' },
+    superAdmin,
+    { syncFinanceEntry: true }
+  );
+  const salarySyncedEntries = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).filter(
+    e => e.sourceType === 'salary' && e.sourceId === salaryRecord.id
+  );
+  assert.equal(salarySyncedEntries.length, 1);
+  assert.equal(salarySyncedEntries[0].amount, 12500);
+
+  // Create invoice and record partial + full payments -> updates 1 linked income entry (no double counting)
+  const financeClient = await LocalDataService.createClient(
+    {
+      companyId: 'nex-aura',
+      name: 'عميل الفواتير',
+      clientType: 'company',
+      phone: '0501234567',
+      email: 'billing@client.sa',
+      address: 'الرياض',
+      status: 'active',
+    },
+    superAdmin
+  );
+  const invoiceRecord = await LocalDataService.createFinanceInvoice(
+    {
+      companyId: 'nex-aura',
+      invoiceNumber: 'INV-2026-001',
+      clientId: financeClient.id,
+      clientName: financeClient.name,
+      issueDate: '2026-03-01',
+      dueDate: '2026-03-15',
+      items: [{ description: 'تطوير بوابة الدفع', quantity: 1, unitPrice: 20000 }],
+      taxPercent: 10,
+      amountPaid: 5000,
+      currency: 'EGP',
+      status: 'partial',
+    },
+    superAdmin,
+    { syncFinanceEntry: true }
+  );
+  assert.equal(invoiceRecord.subtotal, 20000);
+  assert.equal(invoiceRecord.total, 22000);
+
+  await LocalDataService.updateFinanceInvoice(
+    invoiceRecord.id,
+    { amountPaid: 22000, status: 'paid' },
+    superAdmin,
+    { syncFinanceEntry: true }
+  );
+  const invoiceSyncedEntries = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).filter(
+    e => e.sourceType === 'invoice' && e.sourceId === invoiceRecord.id
+  );
+  assert.equal(invoiceSyncedEntries.length, 1);
+  assert.equal(invoiceSyncedEntries[0].amount, 22000);
+
+  // Activity logs from finance actions never leak monetary amounts or salary/client numbers
+  const postFinanceLogs = (await LocalDataService.getActivityLogs('nex-aura')).filter(l =>
+    l.action.includes('Finance') || l.action.includes('Salary') || l.action.includes('Invoice')
+  );
+  assert.ok(postFinanceLogs.length >= 3);
+  for (const log of postFinanceLogs) {
+    assert.equal(/\d{3,}/.test(`${log.target} ${log.metadata || ''}`), false);
+  }
+
+  // Deleting salary & invoice cleans up linked finance entries
+  await LocalDataService.deleteFinanceSalary(salaryRecord.id, superAdmin, 'nex-aura');
+  await LocalDataService.deleteFinanceInvoice(invoiceRecord.id, superAdmin, 'nex-aura');
+  await LocalDataService.deleteFinanceEntry(manualEntry.id, superAdmin, 'nex-aura');
+  const remainingNexEntries = await LocalDataService.getFinanceEntries('nex-aura', superAdmin);
+  assert.equal(remainingNexEntries.length, 0);
 });

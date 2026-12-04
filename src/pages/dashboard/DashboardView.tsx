@@ -11,6 +11,7 @@ import {
   TrendingUp,
   Activity,
   Plus,
+  Wallet,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -21,6 +22,7 @@ import { useCompany } from '../../context/CompanyContext';
 import {
   canCreateTask,
   canViewActivityLogs,
+  canViewFinance,
   canViewReports,
   getRoleArabicLabel,
   isActiveStatus,
@@ -36,7 +38,9 @@ interface DashboardViewProps {
   activityLogs: ActivityLog[];
   onSelectTask: (taskId: string) => void;
   onOpenCreateTask: () => void;
-  onNavigateToTab: (tab: 'tasks' | 'employees' | 'reports' | 'activity' | 'departments') => void;
+  onNavigateToTab: (
+    tab: 'tasks' | 'employees' | 'reports' | 'activity' | 'departments' | 'finance'
+  ) => void;
 }
 
 export function DashboardView({
@@ -54,6 +58,7 @@ export function DashboardView({
   const allowCreateTask = canCreateTask(currentUser, defaultWriteCompanyId);
   const allowReports = canViewReports(currentUser, defaultWriteCompanyId);
   const allowActivity = canViewActivityLogs(currentUser, defaultWriteCompanyId);
+  const allowFinance = canViewFinance(currentUser);
 
   // Scope tasks, team members, and departments strictly by canonical role
   const relevantTasks = scopeTasksForUser(currentUser, tasks, employees);
@@ -135,8 +140,19 @@ export function DashboardView({
           </p>
         </div>
 
-        {(allowCreateTask || isManager) && (
+        {(allowCreateTask || isManager || allowFinance) && (
           <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+            {allowFinance && (
+              <Button
+                id="btn-dashboard-open-finance"
+                onClick={() => onNavigateToTab('finance')}
+                variant="outline"
+                className="bg-emerald-700 hover:bg-emerald-800 text-white border-transparent"
+                leftIcon={<Wallet className="w-4 h-4" />}
+              >
+                الأموال والحسابات
+              </Button>
+            )}
             {isManager && (
               <Button
                 id="btn-go-department-management"

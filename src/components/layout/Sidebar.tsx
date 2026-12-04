@@ -18,6 +18,7 @@ import {
   Layers,
   Globe,
   Package,
+  Wallet,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
@@ -63,6 +64,7 @@ export function Sidebar({
     ? [
         { id: 'group_dashboard', label: 'لوحة المجموعة المركزية', icon: Layers },
         { id: 'companies', label: 'جميع الشركات التابعة', icon: Globe },
+        { id: 'finance', label: 'الأموال والحسابات', icon: Wallet },
       ]
     : [];
 
@@ -177,6 +179,8 @@ export function Sidebar({
         return 'bg-sky-500';
       case 'equipment':
         return 'bg-slate-500';
+      case 'finance':
+        return 'bg-emerald-700';
       case 'reports':
         return 'bg-teal-500';
       case 'join_requests':

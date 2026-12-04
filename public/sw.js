@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lumere-shell-v4';
+const CACHE_NAME = 'lumere-shell-v5';
 const APP_SHELL = [
   '/',
   '/index.html',
@@ -28,7 +28,14 @@ self.addEventListener('activate', event => {
 self.addEventListener('fetch', event => {
   if (event.request.method !== 'GET') return;
   const url = new URL(event.request.url);
-  if (url.origin !== self.location.origin || url.pathname.startsWith('/__/') || url.pathname.includes('/api/')) {
+  if (
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith('/__/') ||
+    url.pathname.includes('/api/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/@') ||
+    url.pathname.startsWith('/node_modules/')
+  ) {
     return;
   }
 

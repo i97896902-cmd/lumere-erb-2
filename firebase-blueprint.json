@@ -317,6 +317,83 @@
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["companyId", "title", "generatedBy"]
+    },
+    "FinanceEntry": {
+      "title": "FinanceEntry",
+      "description": "SUPER_ADMIN-only subsidiary-scoped financial revenue or expense transaction",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "date": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "status": { "type": "string", "enum": ["paid", "pending", "overdue", "cancelled"] },
+        "clientId": { "type": "string", "maxLength": 128 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "paymentMethod": { "type": "string", "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "sourceType": { "type": "string", "enum": ["salary", "invoice"] },
+        "sourceId": { "type": "string", "maxLength": 128 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["companyId", "type", "category", "title", "amount", "currency", "date", "status", "createdBy"]
+    },
+    "FinanceSalary": {
+      "title": "FinanceSalary",
+      "description": "SUPER_ADMIN-only subsidiary-scoped employee monthly payroll record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "employeeId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "employeeName": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "month": { "type": "string", "minLength": 7, "maxLength": 7 },
+        "baseSalary": { "type": "number" },
+        "bonus": { "type": "number" },
+        "deductions": { "type": "number" },
+        "netSalary": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["pending", "paid"] },
+        "paidAt": { "type": "string", "maxLength": 64 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["companyId", "employeeId", "employeeName", "month", "baseSalary", "bonus", "deductions", "netSalary", "currency", "status", "createdBy"]
+    },
+    "FinanceInvoice": {
+      "title": "FinanceInvoice",
+      "description": "SUPER_ADMIN-only subsidiary-scoped client invoice record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "projectId": { "type": "string", "maxLength": 128 },
+        "issueDate": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "dueDate": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "taxPercent": { "type": "number" },
+        "total": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["draft", "sent", "partial", "paid", "overdue", "cancelled"] },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["companyId", "invoiceNumber", "clientId", "clientName", "issueDate", "dueDate", "items", "subtotal", "taxPercent", "total", "amountPaid", "currency", "status", "createdBy"]
     }
   },
   "firestore": {
@@ -371,6 +448,18 @@
     "/reports/{reportId}": {
       "schema": "Report",
       "description": "Company-scoped stored performance report snapshots"
+    },
+    "/finance_entries/{entryId}": {
+      "schema": "FinanceEntry",
+      "description": "SUPER_ADMIN-only subsidiary-scoped financial revenue and expense ledger entries"
+    },
+    "/finance_salaries/{salaryId}": {
+      "schema": "FinanceSalary",
+      "description": "SUPER_ADMIN-only subsidiary-scoped monthly payroll records"
+    },
+    "/finance_invoices/{invoiceId}": {
+      "schema": "FinanceInvoice",
+      "description": "SUPER_ADMIN-only subsidiary-scoped client invoices"
     }
   }
 }

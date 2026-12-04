@@ -1,8 +1,9 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Upload, X, FileText, AlertCircle, Building, FolderKanban, Building2 } from 'lucide-react';
+import { Upload, X, FileText, AlertCircle, Building, FolderKanban, Building2, CheckCircle2 } from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Input, Textarea, Select } from '../ui/Input';
+import { WhatsAppTaskButton } from '../ui/WhatsAppTaskButton';
 import { Task, User, Department, TaskPriority, TaskAttachment, Project, Client } from '../../types';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
@@ -11,6 +12,7 @@ import { DataService } from '../../services/data/dataService';
 import { DEFAULT_SUBSIDIARY_ID } from '../../config/companies';
 import { getUserCompanyId, isActiveStatus, validateTaskAssignment } from '../../utils/rbac';
 import { formatLocalDate } from '../../utils/sanitize';
+import { normalizePhone } from '../../utils/whatsapp';
 
 interface CreateTaskModalProps {
   isOpen: boolean;
@@ -55,6 +57,10 @@ export function CreateTaskModal({
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File }>>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [createdWhatsAppStep, setCreatedWhatsAppStep] = useState<{
+    task: Task;
+    employee: User;
+  } | null>(null);
 
   // Scoped entities for the selected subsidiary (prevents cross-company assignment)
   const scopedEmployees = useMemo(
@@ -84,6 +90,7 @@ export function CreateTaskModal({
   useEffect(() => {
     if (!isOpen) return;
     setErrorMsg(null);
+    setCreatedWhatsAppStep(null);
     let resolvedCompany = defaultWriteCompanyId;
 
     if (defaultProjectId) {
@@ -291,7 +298,6 @@ export function CreateTaskModal({
         'success'
       );
       onTaskCreated(created);
-      onClose();
 
       setTitle('');
       setDescription('');
@@ -299,6 +305,7 @@ export function CreateTaskModal({
       setClientId('');
       setAttachments([]);
       setPendingFiles([]);
+      setCreatedWhatsAppStep({ task: created, employee: assignedEmp });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'فشل إنشاء المهمة';
       setErrorMsg(msg);
@@ -308,14 +315,69 @@ export function CreateTaskModal({
     }
   };
 
+  const handleCloseAll = () => {
+    setCreatedWhatsAppStep(null);
+    onClose();
+  };
+
+  const createdAssigneeHasValidPhone = createdWhatsAppStep
+    ? normalizePhone(createdWhatsAppStep.employee.phone || '').ok
+    : false;
+
   return (
     <Modal
       isOpen={isOpen}
-      onClose={onClose}
-      title="إنشاء مهمة عمل جديدة"
+      onClose={handleCloseAll}
+      title={createdWhatsAppStep ? 'تم إنشاء المهمة بنجاح' : 'إنشاء مهمة عمل جديدة'}
       subtitle={`مساحة العمل: ${isGroupView ? 'اختيار الشركة التابعة' : activeCompany.name}`}
       maxWidth="2xl"
     >
+      {createdWhatsAppStep ? (
+        <div className="space-y-5 py-2" dir="rtl">
+          <div className="flex items-start gap-3 p-4 rounded-2xl bg-[#E8F8EE] border border-[#22C55E]/30">
+            <CheckCircle2 className="w-5 h-5 text-[#15803D] shrink-0 mt-0.5" />
+            <div className="space-y-1 text-xs">
+              <p className="font-bold text-slate-900 text-sm">
+                تم إنشاء المهمة {createdWhatsAppStep.task.taskId} وإسنادها إلى{' '}
+                {createdWhatsAppStep.employee.displayName}
+              </p>
+              <p className="text-slate-600 leading-relaxed">
+                {createdAssigneeHasValidPhone
+                  ? 'تم إنشاء المهمة. إرسال للموظف عبر واتساب؟'
+                  : 'تم إنشاء المهمة، لكن لا يوجد رقم هاتف صالح للموظف. أضفه من صفحة الموظفين لإرسال تفاصيل المهام عبر واتساب.'}
+              </p>
+            </div>
+          </div>
+
+          {!createdAssigneeHasValidPhone && (
+            <div className="flex items-start gap-2.5 p-3.5 rounded-2xl bg-amber-50 border border-amber-200/80 text-amber-800 text-xs">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600" />
+              <span>لا يوجد رقم هاتف صالح للموظف. أضفه من صفحة الموظفين.</span>
+            </div>
+          )}
+
+          <div className="flex flex-wrap items-center justify-start gap-2.5 pt-2 border-t border-slate-100">
+            {createdAssigneeHasValidPhone && (
+              <WhatsAppTaskButton
+                task={createdWhatsAppStep.task}
+                employee={createdWhatsAppStep.employee}
+                assignerName={currentUser?.displayName || createdWhatsAppStep.task.createdByName}
+                variant="full"
+                size="md"
+                label="إرسال"
+              />
+            )}
+            <Button
+              type="button"
+              variant="outline"
+              onClick={handleCloseAll}
+              className="bg-[#F1F3F5] hover:bg-slate-200 text-slate-700 border-transparent"
+            >
+              لاحقاً
+            </Button>
+          </div>
+        </div>
+      ) : (
       <form onSubmit={handleSubmit} className="space-y-4" dir="rtl">
         {errorMsg && (
           <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium flex items-center gap-2">
@@ -541,13 +603,14 @@ export function CreateTaskModal({
           <Button
             type="button"
             variant="outline"
-            onClick={onClose}
+            onClick={handleCloseAll}
             className="bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] border-transparent"
           >
             إلغاء
           </Button>
         </div>
       </form>
+      )}
     </Modal>
   );
 }
