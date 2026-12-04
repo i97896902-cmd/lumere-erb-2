@@ -171,6 +171,7 @@ export function TasksView({
             id="btn-tasksview-create"
             onClick={onOpenCreateTask}
             variant="primary"
+            className="w-full sm:w-auto py-3 sm:py-2"
             leftIcon={<Plus className="w-4 h-4" />}
           >
             إنشاء مهمة جديدة
@@ -179,7 +180,7 @@ export function TasksView({
       </div>
 
       {/* Quick Status Filter Tabs */}
-      <div className="flex items-center gap-2 overflow-x-auto pb-1">
+      <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
         {[
           { key: 'All', label: 'كافة المهام', count: counts.All },
           { key: 'In Progress', label: 'قيد التنفيذ', count: counts['In Progress'] },
@@ -361,11 +362,11 @@ export function TasksView({
                 <tr>
                   <th className="px-4 py-3.5">رمز وعنوان المهمة</th>
                   <th className="px-4 py-3.5">القسم / المشروع</th>
-                  <th className="px-4 py-3.5">المكلف بالتنفيذ</th>
-                  <th className="px-4 py-3.5">الأولوية</th>
-                  <th className="px-4 py-3.5">الحالة</th>
-                  <th className="px-4 py-3.5">نسبة الإنجاز</th>
-                  <th className="px-4 py-3.5">الموعد النهائي</th>
+                  <th className="hidden md:table-cell px-4 py-3.5">المكلف بالتنفيذ</th>
+                  <th className="hidden md:table-cell px-4 py-3.5">الأولوية</th>
+                  <th className="hidden md:table-cell px-4 py-3.5">الحالة</th>
+                  <th className="hidden md:table-cell px-4 py-3.5">نسبة الإنجاز</th>
+                  <th className="hidden md:table-cell px-4 py-3.5">الموعد النهائي</th>
                   {role !== 'EMPLOYEE' && (
                     <th className="px-3 py-3.5 text-center">إجراءات</th>
                   )}
@@ -388,7 +389,7 @@ export function TasksView({
                       className="hover:bg-slate-50/80 transition-colors cursor-pointer group"
                       onClick={() => onSelectTask(task.id)}
                     >
-                      <td className="px-4 py-3.5 max-w-sm">
+                      <td className="px-4 py-3.5 max-w-[190px] sm:max-w-sm">
                         <div className="flex items-center gap-2">
                           <span className="font-mono text-xs font-bold text-[#15803D] bg-[#E8F8EE] px-2 py-0.5 rounded-lg shrink-0">
                             {task.taskId || `#${task.id.slice(0, 6)}`}
@@ -414,7 +415,7 @@ export function TasksView({
                           <div className="text-[11px] text-[#15803D] font-semibold">{task.projectName}</div>
                         )}
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="hidden md:table-cell px-4 py-3.5">
                         <div className="flex items-center gap-2">
                           {task.assignedToPhoto ? (
                             <img
@@ -432,13 +433,13 @@ export function TasksView({
                           </span>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="hidden md:table-cell px-4 py-3.5">
                         <PriorityBadge priority={task.priority} />
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="hidden md:table-cell px-4 py-3.5">
                         <StatusBadge status={task.status} isOverdue={isOverdue} />
                       </td>
-                      <td className="px-4 py-3.5">
+                      <td className="hidden md:table-cell px-4 py-3.5">
                         <div className="w-24 space-y-1">
                           <div className="flex justify-end text-[10px] font-mono text-slate-500 tabular-nums">
                             <span>{progressPct}%</span>
@@ -451,7 +452,7 @@ export function TasksView({
                           </div>
                         </div>
                       </td>
-                      <td className="px-4 py-3.5 text-xs font-mono font-medium tabular-nums">
+                      <td className="hidden md:table-cell px-4 py-3.5 text-xs font-mono font-medium tabular-nums">
                         <span className={isOverdue ? 'text-rose-600 font-bold' : 'text-slate-700'}>
                           {task.deadline || '—'}
                         </span>

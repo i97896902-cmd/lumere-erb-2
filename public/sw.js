@@ -1,18 +1,37 @@
-const CACHE_NAME = 'lumere-shell-v5';
+const CACHE_NAME = 'lumere-shell-v6';
 const APP_SHELL = [
   '/',
   '/index.html',
   '/offline.html',
   '/manifest.webmanifest',
+  '/manifest.json',
   '/favicon.ico',
+  '/favicon-16x16.png',
   '/favicon-32x32.png',
   '/apple-touch-icon.png',
   '/pwa-192x192.png',
   '/pwa-512x512.png',
+  '/pwa-maskable-512x512.png',
+  '/assets/aistudio/image_4888628b.png',
 ];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(APP_SHELL)));
+  event.waitUntil(
+    caches.open(CACHE_NAME).then(async cache => {
+      await Promise.allSettled(
+        APP_SHELL.map(async url => {
+          try {
+            const response = await fetch(url, { cache: 'reload' });
+            if (response.ok) {
+              await cache.put(url, response);
+            }
+          } catch {
+            // Skip failed optional asset so core shell install never aborts
+          }
+        })
+      );
+    })
+  );
   self.skipWaiting();
 });
 

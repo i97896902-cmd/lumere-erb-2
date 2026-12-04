@@ -94,15 +94,15 @@ export function Navbar({
 
   return (
     <header
-      className="sticky top-0 z-30 h-16 bg-white/95 backdrop-blur-md border-b border-slate-200/75 px-4 sm:px-6 flex items-center justify-between gap-4"
+      className="sticky top-0 z-30 h-14 sm:h-16 bg-white/95 backdrop-blur-md border-b border-slate-200/75 px-3 sm:px-6 flex items-center justify-between gap-2 sm:gap-4"
       dir="rtl"
     >
       {/* Right (Start in RTL): Mobile Hamburger, Active Context & Search */}
-      <div className="flex items-center gap-3 flex-1 max-w-xl min-w-0">
+      <div className="flex items-center gap-2 sm:gap-3 flex-1 max-w-xl min-w-0">
         <button
           type="button"
           onClick={onOpenMobileSidebar}
-          className="lg:hidden p-2 rounded-full text-slate-600 hover:bg-slate-100 transition-colors shrink-0"
+          className="lg:hidden min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 transition-colors shrink-0 cursor-pointer"
           aria-label="فتح القائمة الجانبية"
         >
           <Menu className="w-5 h-5" />
@@ -118,7 +118,7 @@ export function Navbar({
         {/* Global Search Input */}
         <div ref={searchRef} className="relative flex-1 min-w-0">
           <div className="relative">
-            <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+            <Search className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
             <input
               type="text"
               id="global-task-search"
@@ -129,12 +129,12 @@ export function Navbar({
               }}
               onFocus={() => setShowSearchResults(true)}
               placeholder={`بحث في مهام ${activeCompany.name}...`}
-              className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] hover:bg-slate-200/70 focus:bg-white rounded-full border border-transparent focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 text-slate-900 placeholder:text-slate-400 transition-all outline-hidden"
+              className="w-full pr-9 pl-3 sm:pr-10 sm:pl-4 py-2 text-xs bg-[#F1F3F5] hover:bg-slate-200/70 focus:bg-white rounded-full border border-transparent focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 text-slate-900 placeholder:text-slate-400 transition-all outline-hidden"
             />
           </div>
 
           {showSearchResults && searchQuery.trim() && (
-            <div className="absolute top-full right-0 left-0 mt-2 bg-white rounded-2xl border border-slate-200/80 shadow-xl overflow-hidden z-50">
+            <div className="fixed inset-x-3 top-15 sm:inset-x-auto sm:top-full sm:right-0 sm:left-0 sm:mt-2 bg-white rounded-2xl border border-slate-200/80 shadow-xl overflow-hidden z-50">
               <div className="px-3.5 py-2.5 border-b border-slate-100 text-[11px] font-semibold text-slate-400 tabular-nums">
                 نتائج البحث ({filteredTasks.length})
               </div>
@@ -155,7 +155,7 @@ export function Navbar({
                           <span className="text-xs font-mono font-bold text-[#15803D] bg-[#E8F8EE] px-2 py-0.5 rounded-lg">
                             {task.taskId}
                           </span>
-                          <span className="text-xs font-semibold text-slate-900 truncate max-w-[220px]">
+                          <span className="text-xs font-semibold text-slate-900 truncate max-w-[200px]">
                             {task.title}
                           </span>
                         </div>
@@ -180,7 +180,7 @@ export function Navbar({
       </div>
 
       {/* Left (End in RTL): Create Task, Notifications, User Menu */}
-      <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+      <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
         {userCanCreateTask && (
           <Button
             id="btn-create-task-navbar"
@@ -188,7 +188,7 @@ export function Navbar({
             size="sm"
             variant="primary"
             leftIcon={<Plus className="w-4 h-4" />}
-            className="whitespace-nowrap shrink-0"
+            className="whitespace-nowrap shrink-0 px-3 sm:px-4"
           >
             <span className="hidden md:inline">مهمة جديدة</span>
             <span className="md:hidden">إضافة</span>
@@ -201,20 +201,20 @@ export function Navbar({
             type="button"
             id="btn-notifications-bell"
             onClick={() => setShowNotifMenu(!showNotifMenu)}
-            className="relative p-2 rounded-full text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
+            className="relative min-w-[40px] min-h-[40px] flex items-center justify-center rounded-full text-slate-600 hover:bg-slate-100 hover:text-slate-900 transition-colors cursor-pointer"
             aria-label="عرض التنبيهات"
             aria-expanded={showNotifMenu}
           >
             <Bell className="w-5 h-5" />
             {unreadCount > 0 && (
-              <span className="absolute top-0.5 left-0.5 min-w-4 h-4 px-1 rounded-full bg-[#EF4444] text-[10px] font-bold text-white flex items-center justify-center ring-2 ring-white tabular-nums">
+              <span className="absolute top-1 left-1 min-w-4 h-4 px-1 rounded-full bg-[#EF4444] text-[10px] font-bold text-white flex items-center justify-center ring-2 ring-white tabular-nums">
                 {unreadCount > 9 ? '+9' : unreadCount}
               </span>
             )}
           </button>
 
           {showNotifMenu && (
-            <div className="absolute left-0 mt-2 w-80 sm:w-96 bg-white rounded-2xl border border-slate-200/80 shadow-xl z-50 overflow-hidden">
+            <div className="fixed inset-x-3 top-15 sm:inset-x-auto sm:absolute sm:left-0 sm:top-full sm:mt-2 sm:w-96 bg-white rounded-2xl border border-slate-200/80 shadow-xl z-50 overflow-hidden">
               <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-[#F8F9FA]">
                 <div className="flex items-center gap-2">
                   <h4 className="text-sm font-bold text-slate-900">التنبيهات</h4>

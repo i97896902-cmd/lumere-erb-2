@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { Upload, X, FileText, AlertCircle, Building, FolderKanban, Building2, CheckCircle2 } from 'lucide-react';
+import {
+  Upload,
+  X,
+  FileText,
+  AlertCircle,
+  FolderKanban,
+  Building,
+  Building2,
+  CheckCircle2,
+  Plus,
+  Minus,
+} from 'lucide-react';
 import { Modal } from '../ui/Modal';
 import { Button } from '../ui/Button';
 import { Input, Textarea, Select } from '../ui/Input';
@@ -57,6 +68,7 @@ export function CreateTaskModal({
   const [pendingFiles, setPendingFiles] = useState<Array<{ id: string; file: File }>>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [showExtraOptions, setShowExtraOptions] = useState(false);
   const [createdWhatsAppStep, setCreatedWhatsAppStep] = useState<{
     task: Task;
     employee: User;
@@ -91,6 +103,9 @@ export function CreateTaskModal({
     if (!isOpen) return;
     setErrorMsg(null);
     setCreatedWhatsAppStep(null);
+    const hasPreselectedContext = Boolean(defaultProjectId || defaultClientId);
+    const isDesktopViewport = typeof window !== 'undefined' && window.innerWidth >= 640;
+    setShowExtraOptions(hasPreselectedContext || isDesktopViewport);
     let resolvedCompany = defaultWriteCompanyId;
 
     if (defaultProjectId) {
@@ -418,77 +433,11 @@ export function CreateTaskModal({
           required
         />
 
-        {/* Project and Client Link */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
-              <FolderKanban className="w-3.5 h-3.5 text-[#15803D]" />
-              <span>المشروع المرتبط (اختياري)</span>
-            </label>
-            <select
-              id="task-project-select"
-              value={projectId}
-              onChange={e => handleProjectChange(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-full bg-[#F1F3F5] border border-transparent text-slate-900 text-xs focus:bg-white focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 transition-all"
-            >
-              <option value="">-- بدون ربط بمشروع محدد --</option>
-              {scopedProjects.map(p => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({p.clientName})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
-              <Building className="w-3.5 h-3.5 text-[#15803D]" />
-              <span>العميل المرتبط (اختياري)</span>
-            </label>
-            <select
-              id="task-client-select"
-              value={clientId}
-              onChange={e => setClientId(e.target.value)}
-              className="w-full px-4 py-2.5 rounded-full bg-[#F1F3F5] border border-transparent text-slate-900 text-xs focus:bg-white focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 transition-all"
-            >
-              <option value="">-- بدون ربط بعميل محدد --</option>
-              {scopedClients.map(c => (
-                <option key={c.id} value={c.id}>
-                  {c.name} {c.company ? `(${c.company})` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {/* Description */}
-        <Textarea
-          id="task-desc-input"
-          label="الوصف التفصيلي ومعايير القبول والتسليم *"
-          rows={3}
-          placeholder="حدد المخرجات المتوقعة، المعايير، الروابط، والمواصفات التشغيلية..."
-          value={description}
-          onChange={e => setDescription(e.target.value)}
-          required
-        />
-
-        {/* Department & Employee */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <Select
-            id="task-dept-select"
-            label="القسم المسؤول *"
-            value={department}
-            onChange={e => setDepartment(e.target.value)}
-            options={
-              scopedDepartments.length > 0
-                ? scopedDepartments.map(d => ({ label: d.name, value: d.name }))
-                : [{ label: 'عام', value: 'عام' }]
-            }
-          />
-
+        {/* Employee & Department */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
           <Select
             id="task-assignee-select"
-            label="الموظف المكلف (من نفس الشركة) *"
+            label="المكلّف بالمهمة *"
             value={assignedToId}
             onChange={e => setAssignedToId(e.target.value)}
             options={
@@ -500,30 +449,33 @@ export function CreateTaskModal({
                 : [{ label: 'لا يوجد موظفون نشطون في هذه الشركة', value: '' }]
             }
           />
+
+          <Select
+            id="task-dept-select"
+            label="القسم *"
+            value={department}
+            onChange={e => setDepartment(e.target.value)}
+            options={
+              scopedDepartments.length > 0
+                ? scopedDepartments.map(d => ({ label: d.name, value: d.name }))
+                : [{ label: 'عام', value: 'عام' }]
+            }
+          />
         </div>
 
-        {/* Priority, Start Date, Deadline */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        {/* Priority & Deadline (2-column row on both mobile and desktop) */}
+        <div className="grid grid-cols-2 gap-3 sm:gap-4">
           <Select
             id="task-priority-select"
             label="الأولوية *"
             value={priority}
             onChange={e => setPriority(e.target.value as TaskPriority)}
             options={[
-              { label: 'عاجلة جداً (Urgent)', value: 'Urgent' },
+              { label: 'عاجلة (Urgent)', value: 'Urgent' },
               { label: 'عالية (High)', value: 'High' },
               { label: 'متوسطة (Medium)', value: 'Medium' },
               { label: 'منخفضة (Low)', value: 'Low' },
             ]}
-          />
-
-          <Input
-            id="task-start-date"
-            type="date"
-            label="تاريخ البدء *"
-            value={startDate}
-            onChange={e => setStartDate(e.target.value)}
-            required
           />
 
           <Input
@@ -536,56 +488,139 @@ export function CreateTaskModal({
           />
         </div>
 
-        {/* Attachments Section */}
-        <div>
-          <label className="block text-xs font-semibold text-slate-600 mb-1.5">
-            المرفقات والملفات الداعمة (PDF, صور, مستندات, جداول)
-          </label>
-          <div className="border border-dashed border-slate-300 bg-[#F8F9FA] rounded-2xl p-4 text-center hover:bg-slate-100/70 transition-colors">
-            <input
-              type="file"
-              id="file-upload-input"
-              multiple
-              onChange={handleFileChange}
-              className="hidden"
-            />
-            <label
-              htmlFor="file-upload-input"
-              className="flex flex-col items-center justify-center cursor-pointer"
-            >
-              <Upload className="w-6 h-6 text-slate-400 mb-1" />
-              <span className="text-xs font-semibold text-[#15803D] hover:text-emerald-800">
-                انقر لرفع المستندات والملفات
-              </span>
-              <span className="text-[11px] text-slate-400">
-                PDF, PNG, JPG, DOCX, XLSX حتى 15 ميجابايت
-              </span>
-            </label>
-          </div>
+        {/* Description */}
+        <Textarea
+          id="task-desc-input"
+          label="الوصف *"
+          rows={3}
+          placeholder="حدد المخرجات المتوقعة، المعايير، الروابط، والمواصفات التشغيلية..."
+          value={description}
+          onChange={e => setDescription(e.target.value)}
+          required
+        />
 
-          {attachments.length > 0 && (
-            <div className="mt-2.5 space-y-1.5">
-              {attachments.map(att => (
-                <div
-                  key={att.id}
-                  className="flex items-center justify-between p-2.5 rounded-xl bg-[#F8F9FA] border border-slate-200/75 text-xs"
-                >
-                  <div className="flex items-center gap-2 truncate">
-                    <FileText className="w-4 h-4 text-[#15803D] shrink-0" />
-                    <span className="font-medium text-slate-800 truncate">{att.name}</span>
-                    <span className="text-[10px] text-slate-400">
-                      ({Math.round(att.size / 1024)} KB)
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => removeAttachment(att.id)}
-                    className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
+        {/* Collapsible Extra Options (Project, Client, Start Date, Attachments) */}
+        <div className="rounded-2xl bg-[#F8F9FA] border border-slate-200/60 overflow-hidden">
+          <button
+            type="button"
+            onClick={() => setShowExtraOptions(prev => !prev)}
+            aria-expanded={showExtraOptions}
+            className="w-full flex items-center justify-between px-4 py-3.5 text-right text-xs font-bold text-slate-800 hover:bg-slate-100/70 transition-colors cursor-pointer"
+          >
+            <span>خيارات إضافية (مشروع، عميل، تاريخ البدء، مرفقات)</span>
+            <span className="w-6 h-6 rounded-full bg-white border border-slate-200/70 text-slate-500 flex items-center justify-center shrink-0">
+              {showExtraOptions ? <Minus className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+            </span>
+          </button>
+
+          {showExtraOptions && (
+            <div className="px-4 pb-4 pt-1 space-y-4 border-t border-slate-200/60 bg-white">
+              {/* Project and Client Link */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4 pt-2">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
+                    <FolderKanban className="w-3.5 h-3.5 text-[#15803D]" />
+                    <span>المشروع المرتبط (اختياري)</span>
+                  </label>
+                  <select
+                    id="task-project-select"
+                    value={projectId}
+                    onChange={e => handleProjectChange(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-full bg-[#F1F3F5] border border-transparent text-slate-900 text-xs focus:bg-white focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 transition-all"
                   >
-                    <X className="w-4 h-4" />
-                  </button>
+                    <option value="">-- بدون ربط بمشروع محدد --</option>
+                    {scopedProjects.map(p => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.clientName})
+                      </option>
+                    ))}
+                  </select>
                 </div>
-              ))}
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1.5">
+                    <Building className="w-3.5 h-3.5 text-[#15803D]" />
+                    <span>العميل المرتبط (اختياري)</span>
+                  </label>
+                  <select
+                    id="task-client-select"
+                    value={clientId}
+                    onChange={e => setClientId(e.target.value)}
+                    className="w-full px-4 py-2.5 rounded-full bg-[#F1F3F5] border border-transparent text-slate-900 text-xs focus:bg-white focus:outline-none focus:border-[#22C55E] focus:ring-2 focus:ring-[#22C55E]/20 transition-all"
+                  >
+                    <option value="">-- بدون ربط بعميل محدد --</option>
+                    {scopedClients.map(c => (
+                      <option key={c.id} value={c.id}>
+                        {c.name} {c.company ? `(${c.company})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Start Date */}
+              <Input
+                id="task-start-date"
+                type="date"
+                label="تاريخ البدء *"
+                value={startDate}
+                onChange={e => setStartDate(e.target.value)}
+                required
+              />
+
+              {/* Attachments Section */}
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1.5">
+                  المرفقات والملفات الداعمة (PDF, صور, مستندات, جداول)
+                </label>
+                <div className="border border-dashed border-slate-300 bg-[#F8F9FA] rounded-2xl p-4 text-center hover:bg-slate-100/70 transition-colors">
+                  <input
+                    type="file"
+                    id="file-upload-input"
+                    multiple
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                  <label
+                    htmlFor="file-upload-input"
+                    className="flex flex-col items-center justify-center cursor-pointer"
+                  >
+                    <Upload className="w-6 h-6 text-slate-400 mb-1" />
+                    <span className="text-xs font-semibold text-[#15803D] hover:text-emerald-800">
+                      انقر لرفع المستندات والملفات
+                    </span>
+                    <span className="text-[11px] text-slate-400">
+                      PDF, PNG, JPG, DOCX, XLSX حتى 15 ميجابايت
+                    </span>
+                  </label>
+                </div>
+
+                {attachments.length > 0 && (
+                  <div className="mt-2.5 space-y-1.5">
+                    {attachments.map(att => (
+                      <div
+                        key={att.id}
+                        className="flex items-center justify-between p-2.5 rounded-xl bg-[#F8F9FA] border border-slate-200/75 text-xs"
+                      >
+                        <div className="flex items-center gap-2 truncate">
+                          <FileText className="w-4 h-4 text-[#15803D] shrink-0" />
+                          <span className="font-medium text-slate-800 truncate">{att.name}</span>
+                          <span className="text-[10px] text-slate-400">
+                            ({Math.round(att.size / 1024)} KB)
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeAttachment(att.id)}
+                          className="p-1 text-slate-400 hover:text-rose-600 transition-colors"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -596,6 +631,7 @@ export function CreateTaskModal({
             id="btn-submit-create-task"
             type="submit"
             variant="primary"
+            className="flex-1 sm:flex-none"
             isLoading={isSubmitting}
           >
             إنشاء وإسناد المهمة

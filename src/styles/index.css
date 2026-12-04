@@ -11,6 +11,12 @@
     --accent-primary-hover: #16a34a;
   }
 
+  html,
+  body {
+    overflow-x: hidden;
+    -webkit-tap-highlight-color: transparent;
+  }
+
   body {
     font-family: var(--font-sans);
     color: #18181b;
@@ -19,6 +25,15 @@
     text-align: right;
     -webkit-font-smoothing: antialiased;
   }
+}
+
+/* Hide horizontal scrollbar for mobile chip strips while keeping scrollability */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
 }
 
 /* Custom subtle scrollbar */

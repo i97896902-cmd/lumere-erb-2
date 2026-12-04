@@ -19,10 +19,12 @@ import {
   Globe,
   Package,
   Wallet,
+  LogOut,
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
 import { CompanySwitcher } from './CompanySwitcher';
+import { PWAInstallButton } from '../ui/PWAInstallButton';
 import { getCompanyInitials, PARENT_COMPANY_ID } from '../../config/companies';
 import { getRoleArabicLabel } from '../../utils/rbac';
 import { buildRouteUrl, isModifiedClick } from '../../utils/navigation';
@@ -57,7 +59,7 @@ export function Sidebar({
   unreadNotificationsCount,
   pendingRequestsCount = 0,
 }: SidebarProps) {
-  const { role, currentUser, isSuperAdmin, isCompanyAdmin, isManager } = useAuth();
+  const { role, currentUser, isSuperAdmin, isCompanyAdmin, isManager, logout } = useAuth();
   const { activeCompany, activeCompanyId, isGroupView } = useCompany();
 
   const groupNavItems: NavItem[] = isSuperAdmin
@@ -255,22 +257,30 @@ export function Sidebar({
         />
       )}
 
-      {/* Sidebar Container (RTL Right-Aligned) */}
+      {/* Mobile Bottom Sheet (< lg) & Fixed Right Sidebar (lg+) */}
       <aside
-        className={`fixed top-0 bottom-0 right-0 z-40 w-64 bg-[#F5F6F8] border-l border-slate-200/80 flex flex-col transition-transform duration-300 ease-in-out lg:translate-x-0 ${
-          isOpenMobile ? 'translate-x-0' : 'translate-x-full'
+        className={`fixed bottom-0 inset-x-0 z-50 max-h-[88dvh] rounded-t-3xl border-t border-slate-200/80 bg-[#F5F6F8] shadow-2xl flex flex-col transition-transform duration-300 ease-out lg:top-0 lg:bottom-0 lg:right-0 lg:left-auto lg:w-64 lg:max-h-none lg:rounded-none lg:border-t-0 lg:border-l lg:border-slate-200/80 lg:shadow-none lg:z-40 lg:translate-y-0 lg:translate-x-0 lg:pointer-events-auto ${
+          isOpenMobile ? 'translate-y-0 pointer-events-auto' : 'translate-y-full pointer-events-none'
         }`}
         dir="rtl"
       >
+        {/* Mobile Bottom Sheet Grab Handle */}
+        <div className="w-10 h-1 rounded-full bg-slate-300 mx-auto mt-2.5 mb-0.5 shrink-0 lg:hidden" />
+
         {/* Dynamic Active Company Brand Header */}
-        <div className="h-16 px-4 flex items-center justify-between bg-[#F5F6F8]">
+        <div className="h-14 lg:h-16 px-4 flex items-center justify-between bg-[#F5F6F8] shrink-0">
           <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src="/assets/aistudio/image_4888628b.png"
+              alt="Luméré"
+              className="h-9 w-auto shrink-0 object-contain lg:hidden select-none"
+            />
             {activeCompany.logo && (
               <img
                 src={activeCompany.logo}
                 alt={activeCompany.name}
                 referrerPolicy="no-referrer"
-                className="w-8 h-8 rounded-xl object-cover border border-slate-200 shrink-0"
+                className="w-8 h-8 rounded-xl object-cover border border-slate-200 shrink-0 hidden lg:block"
               />
             )}
             <div className="min-w-0">
@@ -294,7 +304,7 @@ export function Sidebar({
             <button
               type="button"
               onClick={onCloseMobile}
-              className="lg:hidden p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-white/80 transition-colors"
+              className="lg:hidden w-9 h-9 rounded-full bg-white text-slate-500 hover:text-slate-700 border border-slate-200/75 shadow-2xs flex items-center justify-center transition-colors cursor-pointer"
               aria-label="إغلاق القائمة"
             >
               <X className="w-4 h-4" />
@@ -303,7 +313,7 @@ export function Sidebar({
         </div>
 
         {/* Company Switcher / Active Company Context */}
-        <div className="px-3 pb-2.5">
+        <div className="px-3 pb-2.5 shrink-0">
           <CompanySwitcher
             onCompanyChanged={cid => {
               if (onCompanySwitched) {
@@ -365,10 +375,14 @@ export function Sidebar({
               {fallbackNavItems.map(renderNavLink)}
             </div>
           )}
+
+          <div className="pt-0.5">
+            <PWAInstallButton variant="menu" onActionDone={onCloseMobile} />
+          </div>
         </nav>
 
         {/* User Card Footer */}
-        <div className="p-3 bg-[#F5F6F8]">
+        <div className="p-3 pb-[calc(0.75rem+env(safe-area-inset-bottom))] lg:pb-3 bg-[#F5F6F8] shrink-0">
           <div className="flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-white border border-slate-200/75 shadow-[0_1px_2px_rgba(15,23,42,0.02)]">
             <div className="flex items-center gap-2.5 min-w-0">
               {currentUser?.photoURL ? (
@@ -392,11 +406,24 @@ export function Sidebar({
                 </p>
               </div>
             </div>
-            {isSuperAdmin || isCompanyAdmin ? (
-              <Shield className="w-4 h-4 text-[#22C55E] shrink-0" />
-            ) : (
-              <UserIcon className="w-4 h-4 text-slate-400 shrink-0" />
-            )}
+            <div className="flex items-center gap-1.5 shrink-0">
+              {isSuperAdmin || isCompanyAdmin ? (
+                <Shield className="w-4 h-4 text-[#22C55E] shrink-0" />
+              ) : (
+                <UserIcon className="w-4 h-4 text-slate-400 shrink-0" />
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  onCloseMobile();
+                  void logout();
+                }}
+                className="lg:hidden p-1.5 rounded-full text-rose-500 hover:bg-rose-50 transition-colors cursor-pointer"
+                aria-label="تسجيل الخروج"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </aside>

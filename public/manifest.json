@@ -8,8 +8,10 @@
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "theme_color": "#059669",
-  "background_color": "#000000",
+  "display_override": ["standalone", "minimal-ui"],
+  "orientation": "any",
+  "theme_color": "#ffffff",
+  "background_color": "#F5F6F8",
   "icons": [
     {
       "src": "/pwa-192x192.png",

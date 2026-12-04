@@ -135,7 +135,7 @@ export function DashboardView({
           <h1 className="mt-1 text-2xl font-extrabold tracking-tight text-slate-900 font-sans">
             أهلاً، {currentUser?.displayName}
           </h1>
-          <p className="mt-1 text-xs text-slate-500 max-w-2xl leading-relaxed">
+          <p className="hidden sm:block mt-1 text-xs text-slate-500 max-w-2xl leading-relaxed">
             {dashboardSubtitle}
           </p>
         </div>
@@ -168,6 +168,7 @@ export function DashboardView({
                 id="btn-quick-create-task"
                 onClick={onOpenCreateTask}
                 variant="primary"
+                className="hidden sm:inline-flex"
                 leftIcon={<Plus className="w-4 h-4" />}
               >
                 إنشاء مهمة جديدة
@@ -177,10 +178,10 @@ export function DashboardView({
         )}
       </div>
 
-      {/* KPI Stats Grid */}
+      {/* KPI Stats Grid (4 key operational cards in 2x2 on mobile, all 6 on sm+) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
         {/* Total Tasks */}
-        <Card className="p-4 rounded-2xl border-r-[3px] border-r-slate-800">
+        <Card className="hidden sm:block p-4 rounded-2xl border-r-[3px] border-r-slate-800">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">
               إجمالي المهام
@@ -196,7 +197,7 @@ export function DashboardView({
         </Card>
 
         {/* In Progress */}
-        <Card className="p-4 rounded-2xl border-r-[3px] border-r-[#22C55E]">
+        <Card className="p-4 rounded-3xl sm:rounded-2xl border-r-[3px] border-r-[#22C55E]">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">
               قيد التنفيذ
@@ -212,7 +213,7 @@ export function DashboardView({
         </Card>
 
         {/* Waiting for Review */}
-        <Card className="p-4 rounded-2xl border-r-[3px] border-r-amber-500">
+        <Card className="p-4 rounded-3xl sm:rounded-2xl border-r-[3px] border-r-amber-500">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">
               بانتظار المراجعة
@@ -228,7 +229,7 @@ export function DashboardView({
         </Card>
 
         {/* Completed */}
-        <Card className="p-4 rounded-2xl border-r-[3px] border-r-cyan-500">
+        <Card className="p-4 rounded-3xl sm:rounded-2xl border-r-[3px] border-r-cyan-500">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">
               المكتملة
@@ -244,7 +245,7 @@ export function DashboardView({
         </Card>
 
         {/* Overdue */}
-        <Card className="p-4 rounded-2xl border-r-[3px] border-r-rose-500">
+        <Card className="p-4 rounded-3xl sm:rounded-2xl border-r-[3px] border-r-rose-500">
           <div className="flex items-center justify-between">
             <span className="text-xs font-semibold text-slate-500">
               تجاوزت الموعد
@@ -261,7 +262,7 @@ export function DashboardView({
 
         {/* Total Employees (or Pending for Employee) */}
         {isSupervisor ? (
-          <Card className="p-4 rounded-2xl border-r-[3px] border-r-blue-500">
+          <Card className="hidden sm:block p-4 rounded-2xl border-r-[3px] border-r-blue-500">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-500">
                 فريق العمل
@@ -276,7 +277,7 @@ export function DashboardView({
             </div>
           </Card>
         ) : (
-          <Card className="p-4 rounded-2xl border-r-[3px] border-r-slate-400">
+          <Card className="hidden sm:block p-4 rounded-2xl border-r-[3px] border-r-slate-400">
             <div className="flex items-center justify-between">
               <span className="text-xs font-semibold text-slate-500">
                 قيد الانتظار
@@ -572,10 +573,10 @@ export function DashboardView({
                   <tr>
                     <th className="px-4 py-3.5">رمز وعنوان المهمة</th>
                     <th className="px-4 py-3.5">المكلف</th>
-                    <th className="px-4 py-3.5">الأولوية</th>
-                    <th className="px-4 py-3.5">الحالة</th>
-                    <th className="px-4 py-3.5">الموعد النهائي</th>
-                    <th className="px-4 py-3.5 text-left">الإجراء</th>
+                    <th className="hidden md:table-cell px-4 py-3.5">الأولوية</th>
+                    <th className="hidden md:table-cell px-4 py-3.5">الحالة</th>
+                    <th className="hidden md:table-cell px-4 py-3.5">الموعد النهائي</th>
+                    <th className="hidden md:table-cell px-4 py-3.5 text-left">الإجراء</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -592,7 +593,7 @@ export function DashboardView({
                         className="hover:bg-slate-50/80 transition-colors group cursor-pointer"
                         onClick={() => onSelectTask(task.id)}
                       >
-                        <td className="px-4 py-3.5 max-w-xs">
+                        <td className="px-4 py-3.5 max-w-[210px] sm:max-w-xs">
                           <div className="flex items-center gap-2">
                             <span className="font-mono text-xs font-bold text-[#15803D] bg-[#E8F8EE] px-2 py-0.5 rounded-lg shrink-0">
                               {task.taskId || `#${task.id.slice(0, 6)}`}
@@ -601,7 +602,7 @@ export function DashboardView({
                               {task.title}
                             </span>
                           </div>
-                          <span className="text-[11px] text-slate-400 mt-0.5 block">
+                          <span className="text-[11px] text-slate-400 mt-0.5 block truncate">
                             {task.department} {task.projectName ? `• ${task.projectName}` : ''}
                           </span>
                         </td>
@@ -611,28 +612,28 @@ export function DashboardView({
                               <img
                                 src={task.assignedToPhoto}
                                 alt={assigneeDisplayName}
-                                className="w-7 h-7 rounded-full object-cover border border-slate-200"
+                                className="w-7 h-7 rounded-full object-cover border border-slate-200 shrink-0"
                               />
                             ) : (
-                              <div className="w-7 h-7 rounded-full bg-[#DCFCE7] text-[#15803D] text-[10px] flex items-center justify-center font-bold">
+                              <div className="w-7 h-7 rounded-full bg-[#DCFCE7] text-[#15803D] text-[10px] flex items-center justify-center font-bold shrink-0">
                                 {assigneeDisplayName.slice(0, 2).toUpperCase()}
                               </div>
                             )}
-                            <span className="text-xs text-slate-700 font-medium truncate max-w-[110px]">
+                            <span className="text-xs text-slate-700 font-medium truncate max-w-[85px] sm:max-w-[110px]">
                               {assigneeDisplayName}
                             </span>
                           </div>
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td className="hidden md:table-cell px-4 py-3.5">
                           <PriorityBadge priority={task.priority} />
                         </td>
-                        <td className="px-4 py-3.5">
+                        <td className="hidden md:table-cell px-4 py-3.5">
                           <StatusBadge status={task.status} isOverdue={isOverdue} />
                         </td>
-                        <td className="px-4 py-3.5 text-xs text-slate-600 font-mono tabular-nums">
+                        <td className="hidden md:table-cell px-4 py-3.5 text-xs text-slate-600 font-mono tabular-nums">
                           {task.deadline || '—'}
                         </td>
-                        <td className="px-4 py-3.5 text-left">
+                        <td className="hidden md:table-cell px-4 py-3.5 text-left">
                           <span className="inline-flex p-1.5 rounded-full text-slate-400 group-hover:text-[#15803D] group-hover:bg-[#E8F8EE] transition-colors">
                             <ArrowUpLeft className="w-4 h-4" />
                           </span>

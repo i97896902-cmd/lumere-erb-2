@@ -12,10 +12,13 @@ import {
   Clock,
   Volume2,
   Sparkles,
+  Smartphone,
 } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Input, Select } from '../../components/ui/Input';
+import { PWAInstallButton } from '../../components/ui/PWAInstallButton';
+import { usePWAInstall } from '../../hooks/usePWAInstall';
 import { useAuth } from '../../context/AuthContext';
 import { useCompany } from '../../context/CompanyContext';
 import { useToast } from '../../context/ToastContext';
@@ -34,6 +37,7 @@ interface SettingsViewProps {
 
 export function SettingsView({ onRefreshAllData }: SettingsViewProps) {
   const { currentUser, isSuperAdmin, isCompanyAdmin, refreshCurrentUser } = useAuth();
+  const { isInstalled, isInstallable, isIOS } = usePWAInstall();
   const { activeCompany, refreshCompanies } = useCompany();
   const { showToast } = useToast();
 
@@ -405,6 +409,31 @@ export function SettingsView({ onRefreshAllData }: SettingsViewProps) {
             </p>
           </div>
         </div>
+      </Card>
+
+      {/* PWA Mobile App Installation (Android & iPhone) */}
+      <Card className="p-6 space-y-3.5">
+        <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3.5">
+          <div className="flex items-center gap-2.5">
+            <Smartphone className="w-4 h-4 text-[#16A34A]" />
+            <h3 className="text-sm font-bold text-slate-900">تطبيق الجوال (PWA — Android و iPhone)</h3>
+          </div>
+          {isInstalled && (
+            <span className="text-[11px] font-semibold text-[#15803D] bg-[#DCFCE7] px-3 py-1 rounded-full">
+              مثبت ويعمل كتطبيق مستقل
+            </span>
+          )}
+        </div>
+
+        <p className="text-xs text-slate-500 leading-relaxed">
+          {isInstalled
+            ? 'أنت تستخدم التطبيق الآن في الوضع المستقل (Standalone) مع دعم العمل دون اتصال بالشبكة.'
+            : isInstallable || isIOS
+            ? 'ثبّت تطبيق Luméré على الشاشة الرئيسية لهاتفك للوصول الفوري وتجربة استخدام شبيهة بالتطبيقات الأصلية.'
+            : 'التطبيق يدعم التثبيت على Android عبر Chrome (القائمة ← تثبيت التطبيق) وعلى iPhone عبر Safari (مشاركة ← إضافة إلى الشاشة الرئيسية).'}
+        </p>
+
+        {!isInstalled && <PWAInstallButton variant="settings" />}
       </Card>
 
       {/* Database Maintenance */}

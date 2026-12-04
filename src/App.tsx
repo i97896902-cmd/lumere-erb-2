@@ -4,6 +4,8 @@ import { CompanyProvider, useCompany } from './context/CompanyContext';
 import { ToastProvider, useToast } from './context/ToastContext';
 import { Sidebar, TabType } from './components/layout/Sidebar';
 import { Navbar } from './components/layout/Navbar';
+import { MobileBottomNav } from './components/layout/MobileBottomNav';
+import { OfflineIndicator, PWAInstallBanner } from './components/ui/PWAInstallButton';
 import { GroupDashboardView } from './pages/dashboard/GroupDashboardView';
 import { CompaniesManagementView } from './pages/organization/CompaniesManagementView';
 import { DashboardView } from './pages/dashboard/DashboardView';
@@ -69,11 +71,6 @@ import {
 } from './utils/navigation';
 import { AlertCircle } from 'lucide-react';
 
-type BeforeInstallPromptEvent = Event & {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed'; platform: string }>;
-};
-
 function LumereAppContent() {
   const { currentUser, firebaseUser, role, loading, isProfileIncomplete, logout } = useAuth();
   const {
@@ -94,8 +91,6 @@ function LumereAppContent() {
   const initializedRoleKeyRef = useRef<string | null>(null);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [globalSearchQuery, setGlobalSearchQuery] = useState('');
-  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
-  const [isInstalled, setIsInstalled] = useState(false);
 
   const userCanSwitchCompanies = canSwitchCompanies(currentUser);
 
@@ -283,41 +278,6 @@ function LumereAppContent() {
     }
     document.title = getDocumentTitleForTab(currentTab, activeCompany.name);
   }, [currentUser, currentTab, activeCompany.name]);
-
-  useEffect(() => {
-    const standalone =
-      window.matchMedia('(display-mode: standalone)').matches ||
-      Boolean((window.navigator as Navigator & { standalone?: boolean }).standalone);
-    setIsInstalled(standalone);
-
-    const handleDisplayModeChange = (event: MediaQueryListEvent) => setIsInstalled(event.matches);
-    const mediaQuery = window.matchMedia('(display-mode: standalone)');
-    mediaQuery.addEventListener('change', handleDisplayModeChange);
-
-    const handleInstallPrompt = (event: Event) => {
-      if (standalone) return;
-      event.preventDefault();
-      setInstallPrompt(event as BeforeInstallPromptEvent);
-    };
-    const handleAppInstalled = () => {
-      setIsInstalled(true);
-      setInstallPrompt(null);
-    };
-
-    window.addEventListener('beforeinstallprompt', handleInstallPrompt);
-    window.addEventListener('appinstalled', handleAppInstalled);
-    return () => {
-      mediaQuery.removeEventListener('change', handleDisplayModeChange);
-      window.removeEventListener('beforeinstallprompt', handleInstallPrompt);
-      window.removeEventListener('appinstalled', handleAppInstalled);
-    };
-  }, []);
-
-  const installApp = async () => {
-    if (!installPrompt) return;
-    await installPrompt.prompt();
-    setInstallPrompt(null);
-  };
 
   // Core Data Collections (strictly scoped to queryCompanyId)
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -735,25 +695,10 @@ function LumereAppContent() {
   // Active Multi-Company Workspace with RTL Support
   return (
     <div className="min-h-screen bg-[#F5F6F8] flex" dir="rtl">
-      {installPrompt && !isInstalled && (
-        <div
-          className="fixed bottom-4 left-4 right-4 z-50 mx-auto flex max-w-lg items-center justify-between gap-4 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-xl"
-          role="status"
-        >
-          <p className="text-xs font-semibold text-slate-800">
-            ثبّت LUMERE GROUP للوصول السريع والعمل كتطبيق.
-          </p>
-          <button
-            type="button"
-            onClick={installApp}
-            className="shrink-0 rounded-full bg-[#22C55E] px-4 py-2 text-xs font-bold text-white hover:bg-[#16A34A] transition-colors cursor-pointer"
-          >
-            تثبيت التطبيق
-          </button>
-        </div>
-      )}
+      <PWAInstallBanner />
+      <OfflineIndicator />
 
-      {/* Sidebar Navigation */}
+      {/* Sidebar (Desktop) & Bottom Sheet More Menu (Mobile) */}
       <Sidebar
         currentTab={currentTab}
         onSelectTab={handleSelectTabSafe}
@@ -779,7 +724,7 @@ function LumereAppContent() {
           tasks={scopedTasks}
         />
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+        <main className="flex-1 p-4 pb-24 sm:p-6 sm:pb-24 lg:p-8 lg:pb-8 max-w-7xl w-full mx-auto">
           {currentTab === 'group_dashboard' && canManageCompanies(currentUser) && (
             <GroupDashboardView
               companies={companies}
@@ -939,6 +884,15 @@ function LumereAppContent() {
           {currentTab === 'profile' && canAccessTab(currentUser, 'profile') && <ProfileView />}
         </main>
       </div>
+
+      {/* Fixed Mobile Bottom Navigation Bar */}
+      <MobileBottomNav
+        currentTab={currentTab}
+        isMoreOpen={isMobileSidebarOpen}
+        unreadNotificationsCount={notifications.filter(n => !n.read).length}
+        onSelectTab={handleSelectTabSafe}
+        onOpenMore={() => setIsMobileSidebarOpen(true)}
+      />
 
       {/* Create Task Modal */}
       <CreateTaskModal

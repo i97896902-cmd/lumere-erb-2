@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { AlertCircle, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
+import { PWAInstallButton } from '../../components/ui/PWAInstallButton';
 
 interface LoginViewProps {
   onSuccess?: () => void;
@@ -34,7 +35,7 @@ export function LoginView({ onSuccess }: LoginViewProps) {
 
   return (
     <div
-      className="min-h-screen bg-[#F5F6F8] flex flex-col justify-center items-center p-4"
+      className="min-h-screen bg-[#F5F6F8] flex flex-col justify-center items-center p-4 pt-[calc(1rem+env(safe-area-inset-top))] pb-[calc(1rem+env(safe-area-inset-bottom))]"
       dir="rtl"
     >
       {/* Top Brand Lockup */}
@@ -120,6 +121,9 @@ export function LoginView({ onSuccess }: LoginViewProps) {
         <p className="text-[10px] tracking-[0.2em] text-slate-400 font-semibold">
           LUMERE · NEX AURA · ORDARK
         </p>
+        <div className="pt-2 flex justify-center">
+          <PWAInstallButton variant="pill" />
+        </div>
       </div>
     </div>
   );
