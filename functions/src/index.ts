@@ -5,7 +5,9 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 
 const app = initializeApp();
 
-const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID?.trim() || '';
+const DATABASE_ID =
+  process.env.FIRESTORE_DATABASE_ID?.trim() ||
+  'ai-studio-lumereerb2-3040f925-aa33-45a5-8cee-117f1ab08519';
 const PRIMARY_SUPER_ADMIN_EMAIL = 'yousef555554321@gmail.com';
 const PARENT_COMPANY_ID = 'lumere-group';
 

@@ -70,8 +70,8 @@
 ### الخطوة 1: تجهيز الاعتمادات الإدارية
 ```bash
 export GOOGLE_APPLICATION_CREDENTIALS="/path/to/service-account.json"
-export FIREBASE_PROJECT_ID="empirical-advice-8l2lq"
-export FIRESTORE_DATABASE_ID="ai-studio-f456e639-5da6-4974-8a16-b2d2bbdd4686"
+export FIREBASE_PROJECT_ID="lumere-erb"
+export FIRESTORE_DATABASE_ID="ai-studio-lumereerb2-3040f925-aa33-45a5-8cee-117f1ab08519"
 ```
 
 ### الخطوة 2: نسخ احتياطي كامل قبل أي تعديل

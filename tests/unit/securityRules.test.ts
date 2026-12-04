@@ -6,6 +6,8 @@ import path from 'node:path';
 const firestoreRulesPath = path.resolve(process.cwd(), 'firestore.rules');
 const storageRulesPath = path.resolve(process.cwd(), 'storage.rules');
 const blueprintPath = path.resolve(process.cwd(), 'firebase-blueprint.json');
+const firebaseConfigPath = path.resolve(process.cwd(), 'firebase.json');
+const appletConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
 const functionsPath = path.resolve(process.cwd(), 'functions/src/index.ts');
 
 const firestoreRules = fs.readFileSync(firestoreRulesPath, 'utf8');
@@ -14,7 +16,19 @@ const blueprint = JSON.parse(fs.readFileSync(blueprintPath, 'utf8')) as {
   entities: Record<string, unknown>;
   firestore: Record<string, { schema: string; description: string }>;
 };
+const firebaseConfig = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf8')) as {
+  firestore: { database?: string };
+};
+const appletConfig = JSON.parse(fs.readFileSync(appletConfigPath, 'utf8')) as {
+  firestoreDatabaseId?: string;
+};
 const functionsSource = fs.readFileSync(functionsPath, 'utf8');
+
+test('Firebase deployment targets the same named Firestore database as the app', () => {
+  assert.ok(appletConfig.firestoreDatabaseId);
+  assert.equal(firebaseConfig.firestore.database, appletConfig.firestoreDatabaseId);
+  assert.ok(functionsSource.includes(`'${appletConfig.firestoreDatabaseId}'`));
+});
 
 test('firestore.rules enforces global default deny, verified email writes, and verified bootstrap SUPER_ADMIN auth', () => {
   assert.match(firestoreRules, /match \/\{document=\*\*\}\s*\{\s*allow read, write: if false;\s*\}/);
