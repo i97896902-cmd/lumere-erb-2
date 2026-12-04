@@ -20,7 +20,7 @@ service firebase.storage {
     function isSuperAdmin() {
       return isSignedIn() && (
         request.auth.token.role == 'SUPER_ADMIN'
-        || (request.auth.token.email == 'lumerecompany@gmail.com' && request.auth.token.email_verified == true)
+        || (request.auth.token.email == 'yousef555554321@gmail.com' && request.auth.token.email_verified == true)
       );
     }
 

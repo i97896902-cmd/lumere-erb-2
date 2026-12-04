@@ -19,7 +19,7 @@
 
 تُطبَّق الصلاحيات على ثلاث طبقات متزامنة:
 1. **Firebase Auth Custom Claims** (`{ role, companyId }`) عبر Cloud Functions v2 (`/functions/src/index.ts`).
-2. **Firestore & Storage Security Rules** (`/firestore.rules`, `/storage.rules`) مع دعم التحقق من الحساب المؤسس (`lumerecompany@gmail.com`) كـ Bootstrap `SUPER_ADMIN`.
+2. **Firestore & Storage Security Rules** (`/firestore.rules`, `/storage.rules`) مع دعم التحقق من الحساب المؤسس (`yousef555554321@gmail.com`) كـ Bootstrap `SUPER_ADMIN`.
 3. **حراس المنطق والواجهة** (`/src/utils/rbac.ts`, `/src/context/AuthContext.tsx`, `/src/context/CompanyContext.tsx`).
 
 | الصلاحية / الإجراء | `SUPER_ADMIN` | `COMPANY_ADMIN` | `MANAGER` | `EMPLOYEE` |

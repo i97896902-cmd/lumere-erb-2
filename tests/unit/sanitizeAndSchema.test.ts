@@ -126,6 +126,6 @@ test('AUTH_DISABLED remains strictly false and primary Super Admin email is pres
   const rules = fs.readFileSync(path.join(root, 'firestore.rules'), 'utf8');
 
   assert.match(authContext, /AUTH_DISABLED\s*=\s*false/);
-  assert.ok(rbac.includes('lumerecompany@gmail.com'));
-  assert.ok(rules.includes('lumerecompany@gmail.com'));
+  assert.ok(rbac.includes('yousef555554321@gmail.com'));
+  assert.ok(rules.includes('yousef555554321@gmail.com'));
 });

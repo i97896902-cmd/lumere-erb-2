@@ -93,7 +93,8 @@ test('normalizeRole maps canonical roles, legacy ADMIN, bootstrap email, and unk
   assert.equal(normalizeRole('UNKNOWN_ROLE'), 'EMPLOYEE');
   assert.equal(normalizeRole(undefined, null), 'EMPLOYEE');
   assert.equal(normalizeRole('EMPLOYEE', PRIMARY_SUPER_ADMIN_EMAIL), 'SUPER_ADMIN');
-  assert.equal(normalizeRole('EMPLOYEE', '  LUMERECOMPANY@GMAIL.COM  '), 'SUPER_ADMIN');
+  assert.equal(normalizeRole('EMPLOYEE', '  YOUSEF555554321@GMAIL.COM  '), 'SUPER_ADMIN');
+  assert.equal(normalizeRole('EMPLOYEE', 'lumerecompany@gmail.com'), 'EMPLOYEE');
 });
 
 test('status helpers handle case-insensitive active, pending, rejected, and suspended states', () => {
@@ -319,12 +320,12 @@ test('getRoleArabicLabel returns distinct Arabic labels for all 4 roles', () => 
   assert.equal(getRoleArabicLabel('EMPLOYEE'), 'موظف');
 });
 
-test('PRIMARY_SUPER_ADMIN_EMAIL is strictly lumerecompany@gmail.com and always resolves to SUPER_ADMIN', () => {
-  assert.equal(PRIMARY_SUPER_ADMIN_EMAIL, 'lumerecompany@gmail.com');
+test('PRIMARY_SUPER_ADMIN_EMAIL is strictly yousef555554321@gmail.com and always resolves to SUPER_ADMIN', () => {
+  assert.equal(PRIMARY_SUPER_ADMIN_EMAIL, 'yousef555554321@gmail.com');
   assert.equal(
     isSuperAdmin({
       role: 'EMPLOYEE',
-      email: 'lumerecompany@gmail.com',
+      email: 'yousef555554321@gmail.com',
       status: 'active',
     }),
     true
@@ -332,7 +333,7 @@ test('PRIMARY_SUPER_ADMIN_EMAIL is strictly lumerecompany@gmail.com and always r
   assert.equal(
     isSuperAdmin({
       role: 'EMPLOYEE',
-      email: 'LUMERECOMPANY@GMAIL.COM',
+      email: '  YOUSEF555554321@GMAIL.COM  ',
       status: 'active',
     }),
     true

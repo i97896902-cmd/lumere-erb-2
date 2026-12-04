@@ -21,8 +21,10 @@ test('firestore.rules enforces global default deny, verified email writes, and v
   assert.match(firestoreRules, /function isVerifiedUser\(\)\s*\{\s*return isSignedIn\(\) && request\.auth\.token\.email_verified == true;\s*\}/);
   assert.match(firestoreRules, /request\.auth\.token\.role/);
   assert.match(firestoreRules, /request\.auth\.token\.companyId/);
-  assert.match(firestoreRules, /request\.auth\.token\.email == 'lumerecompany@gmail\.com'/);
-  assert.match(firestoreRules, /function isBootstrapSuperAdmin\(\)\s*\{\s*return isVerifiedUser\(\)\s*&& request\.auth\.token\.email == 'lumerecompany@gmail\.com';\s*\}/);
+  assert.match(firestoreRules, /request\.auth\.token\.email == 'yousef555554321@gmail\.com'/);
+  assert.match(firestoreRules, /function isBootstrapSuperAdmin\(\)\s*\{\s*return isVerifiedUser\(\)\s*&& request\.auth\.token\.email == 'yousef555554321@gmail\.com';\s*\}/);
+  assert.ok(storageRules.includes("request.auth.token.email == 'yousef555554321@gmail.com'"));
+  assert.ok(functionsSource.includes("const PRIMARY_SUPER_ADMIN_EMAIL = 'yousef555554321@gmail.com'"));
   assert.ok(firestoreRules.includes('function isValidId(id)'));
 });
 

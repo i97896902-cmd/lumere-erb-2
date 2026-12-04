@@ -41,7 +41,7 @@ test('computeGroupOverviewStats aggregates multi-company metrics accurately acro
     {
       id: 'u-1',
       displayName: 'Super Admin',
-      email: 'lumerecompany@gmail.com',
+      email: 'yousef555554321@gmail.com',
       role: 'SUPER_ADMIN',
       department: 'Executive',
       position: 'CEO',

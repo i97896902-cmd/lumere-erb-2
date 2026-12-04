@@ -47,7 +47,7 @@ export const DEFAULT_DIRECT_ACCESS_USER: User = {
   uid: 'lumere-super-admin',
   companyId: PARENT_COMPANY_ID,
   companyName: 'LUMERE GROUP',
-  email: 'lumerecompany@gmail.com',
+  email: 'yousef555554321@gmail.com',
   displayName: 'إدارة LUMERE GROUP',
   fullName: 'إدارة LUMERE GROUP',
   role: 'SUPER_ADMIN',

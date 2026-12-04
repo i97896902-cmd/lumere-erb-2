@@ -1,7 +1,7 @@
 import { CanonicalRole, Department, Project, Role, TabType, Task, User } from '../types';
 import { DEFAULT_SUBSIDIARY_ID, PARENT_COMPANY_ID } from '../config/companies';
 
-export const PRIMARY_SUPER_ADMIN_EMAIL = 'lumerecompany@gmail.com';
+export const PRIMARY_SUPER_ADMIN_EMAIL = 'yousef555554321@gmail.com';
 
 export function normalizeRole(role?: Role | string | null, email?: string | null): CanonicalRole {
   if (email && email.trim().toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL) {

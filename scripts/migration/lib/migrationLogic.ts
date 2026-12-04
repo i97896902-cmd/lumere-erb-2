@@ -2,7 +2,7 @@ export const PARENT_COMPANY_ID = 'lumere-group';
 export const LEGACY_SUBSIDIARY_ID = 'lumere';
 export const NEX_AURA_ID = 'nex-aura';
 export const ORDARK_ID = 'ordark';
-export const PRIMARY_SUPER_ADMIN_EMAIL = 'lumerecompany@gmail.com';
+export const PRIMARY_SUPER_ADMIN_EMAIL = 'yousef555554321@gmail.com';
 
 export const COMPANY_OWNED_COLLECTIONS = [
   'users',

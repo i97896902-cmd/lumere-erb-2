@@ -6,7 +6,7 @@ import { getFirestore, FieldValue } from 'firebase-admin/firestore';
 const app = initializeApp();
 
 const DATABASE_ID = process.env.FIRESTORE_DATABASE_ID?.trim() || '';
-const PRIMARY_SUPER_ADMIN_EMAIL = 'lumerecompany@gmail.com';
+const PRIMARY_SUPER_ADMIN_EMAIL = 'yousef555554321@gmail.com';
 const PARENT_COMPANY_ID = 'lumere-group';
 
 const db = DATABASE_ID ? getFirestore(app, DATABASE_ID) : getFirestore(app);

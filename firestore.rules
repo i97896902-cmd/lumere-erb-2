@@ -77,7 +77,7 @@ service cloud.firestore {
 
     function isBootstrapSuperAdmin() {
       return isVerifiedUser()
-        && request.auth.token.email == 'lumerecompany@gmail.com';
+        && request.auth.token.email == 'yousef555554321@gmail.com';
     }
 
     function userDocPath(uid) {

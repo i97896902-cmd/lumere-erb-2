@@ -19,7 +19,7 @@ import type { User } from '../../src/types';
 
 const superAdmin: User = {
   id: 'sa-1',
-  email: 'lumerecompany@gmail.com',
+  email: 'yousef555554321@gmail.com',
   displayName: 'Super Admin',
   role: 'SUPER_ADMIN',
   companyId: PARENT_COMPANY_ID,

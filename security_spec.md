@@ -5,7 +5,7 @@
 2. **Verified-Identity Write Enforcement**: Every Firestore write (`create`, `update`, `delete`) enforces `request.auth != null && request.auth.token.email_verified == true` (`isVerifiedUser()`), preventing unverified or spoofed email tokens from mutating data.
 3. **Strict Company Isolation**: Every company-owned document (`users`, `departments`, `clients`, `projects`, `tasks`, `tasks/{taskId}/comments`, `notifications`, `activity_logs`, `equipment`, `equipmentHistory`, `reports`) must carry a valid `companyId`. Non-`SUPER_ADMIN` users may only read or query documents where `companyId == currentUserCompanyId()`.
 4. **4-Tier Role Hierarchy**:
-   - `SUPER_ADMIN`: Full access across `LUMERE GROUP` and all subsidiaries. Verified via Firebase Auth Custom Claims (`request.auth.token.role == 'SUPER_ADMIN'`), `/admins/{uid}`, or verified bootstrap email `lumerecompany@gmail.com` (`email_verified == true`).
+   - `SUPER_ADMIN`: Full access across `LUMERE GROUP` and all subsidiaries. Verified via Firebase Auth Custom Claims (`request.auth.token.role == 'SUPER_ADMIN'`), `/admins/{uid}`, or verified bootstrap email `yousef555554321@gmail.com` (`email_verified == true`).
    - `COMPANY_ADMIN`: Administrative control strictly limited to their own `companyId`; can assign `MANAGER` or `EMPLOYEE` roles only; cannot modify themselves, `SUPER_ADMIN`, or peer `COMPANY_ADMIN` accounts; cannot spoof `approvedBy`; cannot create companies or cross company boundaries.
    - `MANAGER`: Operational management (`clients`, `projects`, `tasks`, `equipment`, `reports`) strictly within their own `companyId`.
    - `EMPLOYEE`: Read-only access to their own company workspace; can only progress non-terminal assigned tasks (`In Progress` -> `Review`), upload bounded attachments, and post comments on tasks inside their own company.
@@ -19,7 +19,7 @@
 ## 2. Multi-Tenant "Dirty Dozen" Attack Scenarios
 1. **Cross-Company Read Attack**: A `COMPANY_ADMIN` or `EMPLOYEE` from `ordark` attempts to `get` or `list` tasks, clients, or users belonging to `nex-aura`. -> **DENIED**.
 2. **CompanyId Tampering Attack**: An active `EMPLOYEE` or `COMPANY_ADMIN` attempts to change their own `companyId` from `ordark` to `lumere` or `lumere-group`. -> **DENIED**.
-3. **Role Escalation & Unverified Admin Spoofing**: A `COMPANY_ADMIN` attempts to promote themselves or another user to `SUPER_ADMIN`, modify a peer `COMPANY_ADMIN`/`SUPER_ADMIN`, or an unverified `lumerecompany@gmail.com` token (`email_verified: false`) attempts bootstrap elevation. -> **DENIED**.
+3. **Role Escalation & Unverified Admin Spoofing**: A `COMPANY_ADMIN` attempts to promote themselves or another user to `SUPER_ADMIN`, modify a peer `COMPANY_ADMIN`/`SUPER_ADMIN`, or an unverified `yousef555554321@gmail.com` token (`email_verified: false`) attempts bootstrap elevation. -> **DENIED**.
 4. **Cross-Company Task / Equipment Assignment (Create & Update)**: A `MANAGER` in `lumere` attempts to create or reassign a task or equipment item to an employee whose `companyId` is `nex-aura`. -> **DENIED**.
 5. **Cross-Company Project/Client/History Link**: A task references a `projectId`/`clientId` owned by another company, or an `equipmentHistory` record references equipment from another company. -> **DENIED**.
 6. **Skip-Review Task Completion, Self-Approval & Terminal State Tampering**: An `EMPLOYEE` attempts to set their task to `Completed`, set `reviewStatus: 'approved'`, or reopen an already `Completed`/`Cancelled` task. -> **DENIED**.
