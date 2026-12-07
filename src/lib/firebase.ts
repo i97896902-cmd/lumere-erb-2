@@ -7,6 +7,7 @@ import {
   persistentLocalCache,
   persistentMultipleTabManager,
   enableNetwork,
+  setLogLevel,
   doc,
   getDocFromServer,
   Firestore,
@@ -44,8 +45,14 @@ export const app = initializeApp(firebaseConfig);
 
 function createFirestoreClient(): Firestore {
   const isBrowser = typeof window !== 'undefined';
-  // Allow fast WebChannel streaming while automatically falling back to long-polling
-  // only when a buffering proxy is detected (avoiding forced XHR long-polling stalls).
+  if (isBrowser) {
+    // Offline-cached mode handles transient >10s Watch delays gracefully via persistentLocalCache
+    // and OfflineIndicator; real request/rule failures are surfaced via handleFirestoreError and AuthContext.
+    setLogLevel('silent');
+  }
+
+  // Allow fast WebChannel streaming with automatic buffering-proxy detection so streams
+  // do not stall on forced XHR long-polling or reverse proxies.
   const baseSettings: FirestoreSettings = isBrowser
     ? {
         experimentalAutoDetectLongPolling: true,
