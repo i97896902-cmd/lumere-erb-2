@@ -33,7 +33,9 @@ import {
   EquipmentHistory,
   Company,
   FinanceEntry,
+  FinanceEntryType,
   FinanceSalary,
+  FinanceSalaryProfile,
   FinanceInvoice,
   FinanceSourceType,
 } from '../../types';
@@ -44,6 +46,7 @@ import {
 } from '../../config/companies';
 import {
   canAssignRole,
+  canDeleteEmployee,
   getUserCompanyId,
   isPendingStatus,
   isSuperAdmin,
@@ -67,6 +70,7 @@ const EQUIPMENT_HISTORY_COLLECTION = 'equipmentHistory';
 const REPORTS_COLLECTION = 'reports';
 const FINANCE_ENTRIES_COLLECTION = 'finance_entries';
 const FINANCE_SALARIES_COLLECTION = 'finance_salaries';
+const FINANCE_SALARY_PROFILES_COLLECTION = 'finance_salary_profiles';
 const FINANCE_INVOICES_COLLECTION = 'finance_invoices';
 
 export interface StoredReport {
@@ -469,6 +473,62 @@ export const FirestoreDataService = {
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `${USERS_COLLECTION}/${userId}`);
+    }
+  },
+
+  async deleteUser(
+    userId: string,
+    actor: User,
+    targetUser?: Partial<Pick<User, 'id' | 'uid' | 'email' | 'displayName' | 'companyId'>>
+  ): Promise<void> {
+    if (!actor || !isSuperAdmin(actor)) {
+      throw new Error('صلاحية مرفوضة: حذف الموظفين متاح لمدير المجموعة الأعلى فقط.');
+    }
+    if (!canDeleteEmployee(actor, targetUser || { id: userId })) {
+      throw new Error('لا يمكن حذف هذا الحساب.');
+    }
+
+    try {
+      const now = new Date().toISOString();
+      let resolvedTarget: Partial<Pick<User, 'id' | 'uid' | 'email' | 'displayName' | 'companyId'>> | undefined =
+        targetUser;
+      if (!resolvedTarget) {
+        const existingSnap = await getDoc(doc(db, USERS_COLLECTION, userId));
+        if (existingSnap.exists()) {
+          resolvedTarget = { id: existingSnap.id, ...(existingSnap.data() as Partial<User>) };
+          if (!canDeleteEmployee(actor, resolvedTarget)) {
+            throw new Error('لا يمكن حذف هذا الحساب.');
+          }
+        }
+      }
+
+      await deleteDoc(doc(db, USERS_COLLECTION, userId));
+
+      try {
+        await deleteDoc(doc(db, FINANCE_SALARY_PROFILES_COLLECTION, userId));
+      } catch {
+        // Non-blocking cleanup if no salary profile exists
+      }
+
+      try {
+        const companyId = resolveDocCompanyId(resolvedTarget?.companyId, actor);
+        await this.logActivity({
+          companyId,
+          actorId: actor.id,
+          actorName: actor.displayName,
+          actorRole: normalizeRole(actor.role, actor.email),
+          action: 'Employee Deleted',
+          target: resolvedTarget?.displayName || `Employee #${userId.slice(-4)}`,
+          targetId: userId,
+          timestamp: now,
+          metadata: 'تم حذف حساب الموظف من النظام',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking employee delete activity log warning:', logErr);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('لا يمكن')) throw err;
+      handleFirestoreError(err, OperationType.DELETE, `${USERS_COLLECTION}/${userId}`);
     }
   },
 
@@ -1566,7 +1626,7 @@ export const FirestoreDataService = {
       sourceType: FinanceSourceType;
       sourceId: string;
       companyId: string;
-      type: 'income' | 'expense';
+      type: FinanceEntryType;
       category: string;
       title: string;
       amount: number;
@@ -2039,6 +2099,188 @@ export const FirestoreDataService = {
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `${FINANCE_SALARIES_COLLECTION}/${salaryId}`);
+    }
+  },
+
+  async getFinanceSalaryProfiles(
+    companyId?: string | null,
+    actor?: User | null
+  ): Promise<FinanceSalaryProfile[]> {
+    assertSuperAdminActor(actor);
+    try {
+      const q = buildCompanyScopedQuery(FINANCE_SALARY_PROFILES_COLLECTION, companyId);
+      const snap = await getDocs(q);
+      const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceSalaryProfile));
+      return sortByIsoDesc(list, p => p.updatedAt || p.createdAt);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_SALARY_PROFILES_COLLECTION);
+    }
+  },
+
+  subscribeFinanceSalaryProfiles(
+    callback: (profiles: FinanceSalaryProfile[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    const q = buildCompanyScopedQuery(FINANCE_SALARY_PROFILES_COLLECTION, companyId);
+    return onSnapshot(
+      q,
+      snap => {
+        const list = snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceSalaryProfile));
+        callback(sortByIsoDesc(list, p => p.updatedAt || p.createdAt));
+      },
+      err => {
+        if (!auth.currentUser) return;
+        if ((err as { code?: string })?.code === 'permission-denied') {
+          callback([]);
+          return;
+        }
+        console.warn('Finance salary profiles listener warning:', err);
+        callback([]);
+      }
+    );
+  },
+
+  async upsertFinanceSalaryProfile(
+    profileData: Omit<FinanceSalaryProfile, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
+    actor: User,
+    options?: { syncPendingSalaries?: boolean }
+  ): Promise<FinanceSalaryProfile> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(profileData.companyId, safeActor);
+    const baseSalary = roundCurrency(Math.max(0, Number(profileData.baseSalary) || 0));
+    const currency = (profileData.currency || 'EGP').trim() || 'EGP';
+
+    try {
+      const profileRef = doc(db, FINANCE_SALARY_PROFILES_COLLECTION, profileData.employeeId);
+      const existingSnap = await getDoc(profileRef);
+      let result: FinanceSalaryProfile;
+
+      if (existingSnap.exists()) {
+        const existingData = existingSnap.data() as Partial<FinanceSalaryProfile>;
+        const updatePayload = stripUndefined({
+          companyId: targetCompanyId,
+          employeeId: profileData.employeeId,
+          employeeName: profileData.employeeName,
+          baseSalary,
+          currency,
+          notes: profileData.notes,
+          updatedAt: now,
+        });
+        await updateDoc(profileRef, updatePayload);
+        result = {
+          id: existingSnap.id,
+          companyId: targetCompanyId,
+          employeeId: profileData.employeeId,
+          employeeName: profileData.employeeName,
+          baseSalary,
+          currency,
+          notes: profileData.notes,
+          createdBy: existingData.createdBy || safeActor.id,
+          createdAt: existingData.createdAt || now,
+          updatedAt: now,
+        };
+      } else {
+        const createPayload = stripUndefined({
+          companyId: targetCompanyId,
+          employeeId: profileData.employeeId,
+          employeeName: profileData.employeeName,
+          baseSalary,
+          currency,
+          notes: profileData.notes,
+          createdBy: safeActor.id,
+          createdAt: now,
+          updatedAt: now,
+        } satisfies Omit<FinanceSalaryProfile, 'id'>);
+        await setDoc(profileRef, createPayload);
+        result = { id: profileData.employeeId, ...createPayload };
+      }
+
+      if (options?.syncPendingSalaries) {
+        const salSnap = await getDocs(
+          query(
+            collection(db, FINANCE_SALARIES_COLLECTION),
+            where('employeeId', '==', profileData.employeeId)
+          )
+        );
+        for (const salDoc of salSnap.docs) {
+          const salData = salDoc.data() as Partial<FinanceSalary>;
+          if (salData.status !== 'pending') continue;
+          const nextNet = computeSalaryNet(
+            baseSalary,
+            Number(salData.bonus) || 0,
+            Number(salData.deductions) || 0
+          );
+          await updateDoc(salDoc.ref, {
+            baseSalary,
+            currency,
+            netSalary: nextNet,
+            updatedAt: now,
+          });
+        }
+      }
+
+      try {
+        await this.logActivity({
+          companyId: targetCompanyId,
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Salary Profile Updated',
+          target: 'راتب ثابت لموظف (مقيد للمدير الأعلى)',
+          targetId: profileData.employeeId,
+          timestamp: now,
+          metadata: 'تحديث الراتب الثابت لموظف مقيد الصلاحية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking salary profile activity log warning:', logErr);
+      }
+
+      return result;
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.WRITE,
+        `${FINANCE_SALARY_PROFILES_COLLECTION}/${profileData.employeeId}`
+      );
+    }
+  },
+
+  async deleteFinanceSalaryProfile(
+    profileId: string,
+    actor: User,
+    companyId?: string
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    try {
+      const now = new Date().toISOString();
+      await deleteDoc(doc(db, FINANCE_SALARY_PROFILES_COLLECTION, profileId));
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Salary Profile Updated',
+          target: 'راتب ثابت لموظف (مقيد للمدير الأعلى)',
+          targetId: profileId,
+          timestamp: now,
+          metadata: 'حذف إعداد الراتب الثابت لموظف',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking salary profile delete log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(
+        err,
+        OperationType.DELETE,
+        `${FINANCE_SALARY_PROFILES_COLLECTION}/${profileId}`
+      );
     }
   },
 

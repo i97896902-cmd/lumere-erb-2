@@ -175,6 +175,19 @@ export function canManageFinance(
   return isSuperAdmin(user);
 }
 
+export function canDeleteEmployee(
+  actor: Pick<User, 'id' | 'uid' | 'role' | 'email' | 'status'> | null | undefined,
+  targetUser: Partial<Pick<User, 'id' | 'uid' | 'email'>> | null | undefined
+): boolean {
+  if (!isSuperAdmin(actor) || !targetUser) return false;
+  const targetEmail = (targetUser.email || '').trim().toLowerCase();
+  if (targetEmail && targetEmail === PRIMARY_SUPER_ADMIN_EMAIL) return false;
+  if (actor && (targetUser.id === actor.id || (actor.uid && targetUser.id === actor.uid) || (targetUser.uid && targetUser.uid === actor.id))) {
+    return false;
+  }
+  return true;
+}
+
 export function canSendTaskWhatsApp(
   actor: ScopedActor | null | undefined,
   task:

@@ -59,6 +59,7 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
     'match /reports/{reportId}',
     'match /finance_entries/{entryId}',
     'match /finance_salaries/{salaryId}',
+    'match /finance_salary_profiles/{profileId}',
     'match /finance_invoices/{invoiceId}',
   ];
 
@@ -74,8 +75,9 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
   assert.ok(blueprintPaths.includes('/reports/{reportId}'), 'Expected blueprint to declare /reports/{reportId}');
   assert.ok(blueprintPaths.includes('/finance_entries/{entryId}'));
   assert.ok(blueprintPaths.includes('/finance_salaries/{salaryId}'));
+  assert.ok(blueprintPaths.includes('/finance_salary_profiles/{profileId}'));
   assert.ok(blueprintPaths.includes('/finance_invoices/{invoiceId}'));
-  assert.equal(blueprintPaths.length, 16);
+  assert.equal(blueprintPaths.length, 17);
   for (const bpPath of blueprintPaths) {
     const leafSegment = bpPath.split('/').slice(-2).join('/');
     assert.ok(
@@ -101,6 +103,7 @@ test('firestore.rules defines standalone isValid[Entity] blueprints with strict 
     'function isValidReport(data)',
     'function isValidFinanceEntry(data)',
     'function isValidFinanceSalary(data)',
+    'function isValidFinanceSalaryProfile(data)',
     'function isValidFinanceInvoice(data)',
   ];
 

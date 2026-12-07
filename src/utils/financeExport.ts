@@ -150,7 +150,9 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
   summarySheet.columns = [
     { header: 'الشركة', key: 'company', width: 26 },
     { header: 'إجمالي الإيرادات', key: 'income', width: 20 },
-    { header: 'إجمالي المصروفات', key: 'expense', width: 20 },
+    { header: 'المصروفات', key: 'generalExpense', width: 20 },
+    { header: 'المصاريف التشغيلية', key: 'operatingExpense', width: 20 },
+    { header: 'المسحوبات', key: 'withdrawals', width: 20 },
     { header: 'صافي الرصيد', key: 'net', width: 20 },
     { header: 'إجمالي الرواتب', key: 'salaries', width: 20 },
     { header: 'إجمالي الفواتير', key: 'invoicesTotal', width: 20 },
@@ -175,7 +177,9 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
     summarySheet.addRow({
       company: sub.arabicName ? `${sub.name} — ${sub.arabicName}` : sub.name,
       income: subSummary.totalIncome,
-      expense: subSummary.totalExpense,
+      generalExpense: subSummary.totalGeneralExpense,
+      operatingExpense: subSummary.totalOperatingExpense,
+      withdrawals: subSummary.totalWithdrawals,
       net: subSummary.netBalance,
       salaries: roundCurrency(subSalaries),
       invoicesTotal: roundCurrency(invTotal),
@@ -186,7 +190,7 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
 
   const summaryLastDataRow = Math.max(2, 1 + subsidiaries.length);
   if (subsidiaries.length > 0) {
-    styleDataRows(summarySheet, 2, summaryLastDataRow, [2, 3, 4, 5, 6, 7, 8]);
+    styleDataRows(summarySheet, 2, summaryLastDataRow, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
   }
   const summaryTotalRowIdx = subsidiaries.length > 0 ? summaryLastDataRow + 1 : 2;
   const summaryTotalRow = summarySheet.getRow(summaryTotalRowIdx);
@@ -200,11 +204,13 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
       { formula: `SUM(F2:F${summaryLastDataRow})` },
       { formula: `SUM(G2:G${summaryLastDataRow})` },
       { formula: `SUM(H2:H${summaryLastDataRow})` },
+      { formula: `SUM(I2:I${summaryLastDataRow})` },
+      { formula: `SUM(J2:J${summaryLastDataRow})` },
     ];
   } else {
-    summaryTotalRow.values = ['الإجمالي العام للمجموعة', 0, 0, 0, 0, 0, 0, 0];
+    summaryTotalRow.values = ['الإجمالي العام للمجموعة', 0, 0, 0, 0, 0, 0, 0, 0, 0];
   }
-  styleTotalsRow(summaryTotalRow, [2, 3, 4, 5, 6, 7, 8]);
+  styleTotalsRow(summaryTotalRow, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
   // 2. Sheet: الرواتب (Salaries)
   const salarySheet = workbook.addWorksheet('الرواتب', {
@@ -455,8 +461,26 @@ function normalizeCellString(val: unknown): string {
 
 function parseEntryTypeFromCell(raw: string): FinanceEntryType | null {
   const v = raw.trim().toLowerCase();
-  if (v === 'income' || v === 'إيراد' || v === 'ايراد' || v === 'دخل') return 'income';
-  if (v === 'expense' || v === 'مصروف' || v === 'مصاريف' || v === 'صرف') return 'expense';
+  if (v === 'income' || v === 'إيراد' || v === 'ايراد' || v === 'إيرادات' || v === 'ايرادات' || v === 'دخل') {
+    return 'income';
+  }
+  if (
+    v === 'operating_expense' ||
+    v === 'operating' ||
+    v === 'مصاريف تشغيلية' ||
+    v === 'مصاريف تشغيليه' ||
+    v === 'مصروف تشغيلي' ||
+    v === 'تشغيلية' ||
+    v === 'تشغيليه'
+  ) {
+    return 'operating_expense';
+  }
+  if (v === 'withdrawal' || v === 'withdrawals' || v === 'مسحوبات' || v === 'سحب' || v === 'مسحوب') {
+    return 'withdrawal';
+  }
+  if (v === 'expense' || v === 'مصروف' || v === 'مصروفات' || v === 'مصاريف' || v === 'صرف') {
+    return 'expense';
+  }
   return null;
 }
 
@@ -601,7 +625,11 @@ export async function parseFinanceExcelImport(params: {
         : 'expense';
       const parsedType = parseEntryTypeFromCell(rawType || 'expense');
       if (!parsedType) {
-        errors.push({ sheetName, rowNumber, message: 'النوع يجب أن يكون "إيراد" أو "مصروف".' });
+        errors.push({
+          sheetName,
+          rowNumber,
+          message: 'النوع يجب أن يكون "إيرادات" أو "مصروفات" أو "مصاريف تشغيلية" أو "مسحوبات".',
+        });
         return;
       }
 

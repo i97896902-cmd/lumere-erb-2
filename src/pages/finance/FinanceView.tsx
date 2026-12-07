@@ -28,6 +28,7 @@ import {
   FinanceInvoiceItem,
   FinanceInvoiceStatus,
   FinanceSalary,
+  FinanceSalaryProfile,
   FinanceSalaryStatus,
   Project,
   User,
@@ -69,6 +70,7 @@ import { FinanceExcelImportModal } from './FinanceExcelImportModal';
 interface FinanceViewProps {
   entries: FinanceEntry[];
   salaries: FinanceSalary[];
+  salaryProfiles: FinanceSalaryProfile[];
   invoices: FinanceInvoice[];
   employees: User[];
   clients: Client[];
@@ -84,9 +86,52 @@ type DeleteConfirmTarget =
   | { kind: 'invoice'; item: FinanceInvoice }
   | null;
 
+function getDefaultCategoryForType(type: FinanceEntryType): string {
+  switch (type) {
+    case 'income':
+      return 'عملاء';
+    case 'operating_expense':
+      return 'تشغيل ومرافق';
+    case 'withdrawal':
+      return 'مسحوبات شخصية';
+    case 'expense':
+    default:
+      return 'إيجار';
+  }
+}
+
+function getEntryTypeBadgeClass(type: FinanceEntryType): string {
+  switch (type) {
+    case 'income':
+      return 'bg-emerald-50 text-emerald-700';
+    case 'operating_expense':
+      return 'bg-orange-50 text-orange-700';
+    case 'withdrawal':
+      return 'bg-purple-50 text-purple-700';
+    case 'expense':
+    default:
+      return 'bg-rose-50 text-rose-700';
+  }
+}
+
+function getEntryAmountTextClass(type: FinanceEntryType): string {
+  switch (type) {
+    case 'income':
+      return 'text-emerald-700';
+    case 'operating_expense':
+      return 'text-orange-700';
+    case 'withdrawal':
+      return 'text-purple-700';
+    case 'expense':
+    default:
+      return 'text-rose-700';
+  }
+}
+
 export function FinanceView({
   entries,
   salaries,
+  salaryProfiles,
   invoices,
   employees,
   clients,
@@ -113,6 +158,10 @@ export function FinanceView({
   const companyMap = useMemo(() => Object.fromEntries(companies.map(c => [c.id, c])), [companies]);
   const clientMap = useMemo(() => Object.fromEntries(clients.map(c => [c.id, c])), [clients]);
   const projectMap = useMemo(() => Object.fromEntries(projects.map(p => [p.id, p])), [projects]);
+  const salaryProfileByEmployeeId = useMemo(
+    () => Object.fromEntries(salaryProfiles.map(p => [p.employeeId, p])),
+    [salaryProfiles]
+  );
 
   // Company-scoped baseline data (Group View shows all subsidiaries; Subsidiary View shows active subsidiary)
   const scopedEntries = useMemo(
@@ -187,7 +236,17 @@ export function FinanceView({
   const [salaryPaidAt, setSalaryPaidAt] = useState(() => formatLocalDate(new Date()));
   const [salaryNotes, setSalaryNotes] = useState('');
   const [salarySyncEntry, setSalarySyncEntry] = useState(true);
+  const [salarySaveAsFixed, setSalarySaveAsFixed] = useState(true);
   const [isSavingSalary, setIsSavingSalary] = useState(false);
+
+  const [isProfileModalOpen, setIsProfileModalOpen] = useState(false);
+  const [profileCompanyId, setProfileCompanyId] = useState(defaultWriteCompanyId);
+  const [profileEmployeeId, setProfileEmployeeId] = useState('');
+  const [profileBaseSalary, setProfileBaseSalary] = useState('0');
+  const [profileCurrency, setProfileCurrency] = useState('EGP');
+  const [profileNotes, setProfileNotes] = useState('');
+  const [profileSyncPending, setProfileSyncPending] = useState(true);
+  const [isSavingProfile, setIsSavingProfile] = useState(false);
 
   const [payingSalary, setPayingSalary] = useState<FinanceSalary | null>(null);
   const [paySalarySyncEntry, setPaySalarySyncEntry] = useState(true);
@@ -288,6 +347,23 @@ export function FinanceView({
     salaryMonthFilter,
     salarySearch,
   ]);
+
+  const fixedSalaryEmployees = useMemo(() => {
+    const q = salarySearch.trim().toLowerCase();
+    return employees.filter(emp => {
+      if (!isActiveStatus(emp.status)) return false;
+      if (!emp.companyId || emp.companyId === PARENT_COMPANY_ID) return false;
+      if (!isGroupView && emp.companyId !== activeCompanyId) return false;
+      if (isGroupView && salaryCompanyFilter !== 'all' && emp.companyId !== salaryCompanyFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${emp.displayName} ${emp.email} ${emp.department || ''} ${emp.position || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [employees, isGroupView, activeCompanyId, salaryCompanyFilter, salarySearch]);
 
   const filteredInvoices = useMemo(() => {
     const q = invoiceSearch.trim().toLowerCase();
@@ -455,6 +531,17 @@ export function FinanceView({
   // ==========================================
   // HANDLERS: SALARIES CRUD + BULK GENERATE
   // ==========================================
+  const resolveEmployeeDefaultBaseSalary = (empId: string): { baseSalary: number; currency: string } => {
+    const profile = salaryProfileByEmployeeId[empId];
+    if (profile) {
+      return { baseSalary: profile.baseSalary, currency: profile.currency || 'EGP' };
+    }
+    const prev = salaries
+      .filter(s => s.employeeId === empId)
+      .sort((a, b) => b.month.localeCompare(a.month))[0];
+    return { baseSalary: prev?.baseSalary ?? 0, currency: prev?.currency || 'EGP' };
+  };
+
   const handleGenerateMonthlySalaries = async () => {
     if (!currentUser) return;
     const targetMonth = salaryMonthFilter || getCurrentMonthYM();
@@ -487,11 +574,12 @@ export function FinanceView({
         );
         if (alreadyExists) continue;
 
+        const profile = salaryProfileByEmployeeId[emp.id];
         const prevSalaries = salaries
           .filter(s => s.employeeId === emp.id && s.month < targetMonth)
           .sort((a, b) => b.month.localeCompare(a.month));
-        const previousBase = prevSalaries[0]?.baseSalary ?? 0;
-        const previousCurrency = prevSalaries[0]?.currency ?? 'EGP';
+        const resolvedBase = profile ? profile.baseSalary : (prevSalaries[0]?.baseSalary ?? 0);
+        const resolvedCurrency = profile ? profile.currency : (prevSalaries[0]?.currency ?? 'EGP');
 
         await DataService.createFinanceSalary(
           {
@@ -499,10 +587,10 @@ export function FinanceView({
             employeeId: emp.id,
             employeeName: emp.displayName || emp.fullName || emp.email,
             month: targetMonth,
-            baseSalary: previousBase,
+            baseSalary: resolvedBase,
             bonus: 0,
             deductions: 0,
-            currency: previousCurrency,
+            currency: resolvedCurrency,
             status: 'pending',
           },
           currentUser
@@ -523,6 +611,68 @@ export function FinanceView({
     }
   };
 
+  const openProfileModalForEmployee = (emp?: User) => {
+    const cid = emp?.companyId
+      ? emp.companyId
+      : isGroupView
+      ? salaryCompanyFilter !== 'all'
+        ? salaryCompanyFilter
+        : defaultWriteCompanyId
+      : defaultWriteCompanyId;
+    const cidEmployees = employees.filter(u => isActiveStatus(u.status) && u.companyId === cid);
+    const chosenEmp = emp || cidEmployees[0];
+    const defaults = chosenEmp
+      ? resolveEmployeeDefaultBaseSalary(chosenEmp.id)
+      : { baseSalary: 0, currency: 'EGP' };
+    const existingProfile = chosenEmp ? salaryProfileByEmployeeId[chosenEmp.id] : undefined;
+
+    setProfileCompanyId(cid);
+    setProfileEmployeeId(chosenEmp?.id || '');
+    setProfileBaseSalary(String(defaults.baseSalary));
+    setProfileCurrency(defaults.currency);
+    setProfileNotes(existingProfile?.notes || '');
+    setProfileSyncPending(true);
+    setIsProfileModalOpen(true);
+  };
+
+  const handleSaveSalaryProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const emp = employees.find(u => u.id === profileEmployeeId && u.companyId === profileCompanyId);
+    if (!emp) {
+      showToast('يرجى اختيار موظف ينتمي إلى نفس الشركة', 'error');
+      return;
+    }
+    const baseNum = Number(profileBaseSalary);
+    if (!Number.isFinite(baseNum) || baseNum < 0) {
+      showToast('يرجى إدخال قيمة راتب ثابت صحيحة', 'error');
+      return;
+    }
+
+    setIsSavingProfile(true);
+    try {
+      await DataService.upsertFinanceSalaryProfile(
+        {
+          companyId: profileCompanyId,
+          employeeId: emp.id,
+          employeeName: emp.displayName || emp.fullName || emp.email,
+          baseSalary: baseNum,
+          currency: profileCurrency,
+          notes: profileNotes.trim() || undefined,
+        },
+        currentUser,
+        { syncPendingSalaries: profileSyncPending }
+      );
+      showToast(`تم حفظ الراتب الثابت للموظف "${emp.displayName}" بنجاح`, 'success');
+      setIsProfileModalOpen(false);
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ الراتب الثابت', 'error');
+    } finally {
+      setIsSavingProfile(false);
+    }
+  };
+
   const openCreateSalaryModal = () => {
     const cid = isGroupView
       ? salaryCompanyFilter !== 'all'
@@ -533,24 +683,23 @@ export function FinanceView({
       emp => isActiveStatus(emp.status) && emp.companyId === cid
     );
     const firstEmp = cidEmployees[0];
-    const prevBase = firstEmp
-      ? salaries
-          .filter(s => s.employeeId === firstEmp.id)
-          .sort((a, b) => b.month.localeCompare(a.month))[0]?.baseSalary ?? 0
-      : 0;
+    const defaults = firstEmp
+      ? resolveEmployeeDefaultBaseSalary(firstEmp.id)
+      : { baseSalary: 0, currency: 'EGP' };
 
     setEditingSalary(null);
     setSalaryCompanyId(cid);
     setSalaryEmployeeId(firstEmp?.id || '');
     setSalaryMonth(salaryMonthFilter || getCurrentMonthYM());
-    setSalaryBase(String(prevBase));
+    setSalaryBase(String(defaults.baseSalary));
     setSalaryBonus('0');
     setSalaryDeductions('0');
-    setSalaryCurrency('EGP');
+    setSalaryCurrency(defaults.currency);
     setSalaryStatus('pending');
     setSalaryPaidAt(formatLocalDate(new Date()));
     setSalaryNotes('');
     setSalarySyncEntry(true);
+    setSalarySaveAsFixed(true);
     setIsSalaryModalOpen(true);
   };
 
@@ -567,6 +716,7 @@ export function FinanceView({
     setSalaryPaidAt((sal.paidAt || formatLocalDate(new Date())).slice(0, 10));
     setSalaryNotes(sal.notes || '');
     setSalarySyncEntry(true);
+    setSalarySaveAsFixed(false);
     setIsSalaryModalOpen(true);
   };
 
@@ -579,6 +729,7 @@ export function FinanceView({
       return;
     }
 
+    const baseVal = Number(salaryBase) || 0;
     setIsSavingSalary(true);
     try {
       if (editingSalary) {
@@ -589,7 +740,7 @@ export function FinanceView({
             employeeId: emp.id,
             employeeName: emp.displayName || emp.fullName || emp.email,
             month: salaryMonth,
-            baseSalary: Number(salaryBase) || 0,
+            baseSalary: baseVal,
             bonus: Number(salaryBonus) || 0,
             deductions: Number(salaryDeductions) || 0,
             currency: salaryCurrency,
@@ -600,6 +751,18 @@ export function FinanceView({
           currentUser,
           { syncFinanceEntry: salarySyncEntry }
         );
+        if (salarySaveAsFixed) {
+          await DataService.upsertFinanceSalaryProfile(
+            {
+              companyId: editingSalary.companyId,
+              employeeId: emp.id,
+              employeeName: emp.displayName || emp.fullName || emp.email,
+              baseSalary: baseVal,
+              currency: salaryCurrency,
+            },
+            currentUser
+          );
+        }
         showToast('تم تحديث سجل الراتب بنجاح', 'success');
       } else {
         await DataService.createFinanceSalary(
@@ -608,7 +771,7 @@ export function FinanceView({
             employeeId: emp.id,
             employeeName: emp.displayName || emp.fullName || emp.email,
             month: salaryMonth,
-            baseSalary: Number(salaryBase) || 0,
+            baseSalary: baseVal,
             bonus: Number(salaryBonus) || 0,
             deductions: Number(salaryDeductions) || 0,
             currency: salaryCurrency,
@@ -619,6 +782,18 @@ export function FinanceView({
           currentUser,
           { syncFinanceEntry: salarySyncEntry }
         );
+        if (salarySaveAsFixed) {
+          await DataService.upsertFinanceSalaryProfile(
+            {
+              companyId: salaryCompanyId,
+              employeeId: emp.id,
+              employeeName: emp.displayName || emp.fullName || emp.email,
+              baseSalary: baseVal,
+              currency: salaryCurrency,
+            },
+            currentUser
+          );
+        }
         showToast('تم إضافة سجل الراتب بنجاح', 'success');
       }
       setIsSalaryModalOpen(false);
@@ -923,15 +1098,26 @@ export function FinanceView({
             </Button>
           )}
           {activeTab === 'salaries' && (
-            <Button
-              id="btn-finance-add-salary"
-              size="sm"
-              variant="primary"
-              leftIcon={<Plus className="w-4 h-4" />}
-              onClick={openCreateSalaryModal}
-            >
-              إضافة راتب
-            </Button>
+            <>
+              <Button
+                id="btn-finance-set-fixed-salary"
+                size="sm"
+                variant="outline"
+                leftIcon={<Edit2 className="w-4 h-4 text-emerald-700" />}
+                onClick={() => openProfileModalForEmployee()}
+              >
+                تعيين / تعديل راتب ثابت
+              </Button>
+              <Button
+                id="btn-finance-add-salary"
+                size="sm"
+                variant="primary"
+                leftIcon={<Plus className="w-4 h-4" />}
+                onClick={openCreateSalaryModal}
+              >
+                إضافة راتب شهري
+              </Button>
+            </>
           )}
           {activeTab === 'invoices' && (
             <Button
@@ -948,7 +1134,7 @@ export function FinanceView({
       </div>
 
       {/* Overview KPI Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <Card className="p-5 flex items-start justify-between gap-3">
           <div>
             <p className="text-xs font-semibold text-slate-500">إجمالي الإيرادات</p>
@@ -966,16 +1152,46 @@ export function FinanceView({
 
         <Card className="p-5 flex items-start justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-slate-500">إجمالي المصروفات</p>
+            <p className="text-xs font-semibold text-slate-500">المصروفات</p>
             <p className="text-lg font-extrabold text-rose-700 mt-1.5 tabular-nums">
-              {formatFinanceAmount(overview.totalExpense)}
+              {formatFinanceAmount(overview.totalGeneralExpense)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              قيد الانتظار/متأخر: {formatFinanceAmount(overview.pendingAmount)}
+              إجمالي المصروفات والتشغيل: {formatFinanceAmount(overview.totalExpense)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-rose-50 text-rose-600 flex items-center justify-center shrink-0">
             <TrendingDown className="w-5 h-5" />
+          </div>
+        </Card>
+
+        <Card className="p-5 flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-500">المصاريف التشغيلية</p>
+            <p className="text-lg font-extrabold text-orange-700 mt-1.5 tabular-nums">
+              {formatFinanceAmount(overview.totalOperatingExpense)}
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+              صافي التشغيل: {formatFinanceAmount(overview.operatingNet)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
+            <Wallet className="w-5 h-5" />
+          </div>
+        </Card>
+
+        <Card className="p-5 flex items-start justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold text-slate-500">المسحوبات</p>
+            <p className="text-lg font-extrabold text-purple-700 mt-1.5 tabular-nums">
+              {formatFinanceAmount(overview.totalWithdrawals)}
+            </p>
+            <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+              مبالغ معلقة / متأخرة: {formatFinanceAmount(overview.pendingAmount)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
+            <CreditCard className="w-5 h-5" />
           </div>
         </Card>
 
@@ -1095,8 +1311,10 @@ export function FinanceView({
                 className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="all">جميع الأنواع</option>
-                <option value="income">إيراد</option>
-                <option value="expense">مصروف</option>
+                <option value="income">إيرادات</option>
+                <option value="expense">مصروفات</option>
+                <option value="operating_expense">مصاريف تشغيلية</option>
+                <option value="withdrawal">مسحوبات</option>
               </select>
 
               <select
@@ -1168,20 +1386,32 @@ export function FinanceView({
           </Card>
 
           {/* Filtered Summary Strip */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">إيرادات نتائج البحث</p>
+              <p className="text-[11px] font-semibold text-slate-500">الإيرادات</p>
               <p className="text-sm font-extrabold text-emerald-700 mt-1 tabular-nums">
                 {formatFinanceAmount(filteredEntriesSummary.totalIncome)}
               </p>
             </Card>
             <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">مصروفات نتائج البحث</p>
+              <p className="text-[11px] font-semibold text-slate-500">المصروفات</p>
               <p className="text-sm font-extrabold text-rose-700 mt-1 tabular-nums">
-                {formatFinanceAmount(filteredEntriesSummary.totalExpense)}
+                {formatFinanceAmount(filteredEntriesSummary.totalGeneralExpense)}
               </p>
             </Card>
             <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">المصاريف التشغيلية</p>
+              <p className="text-sm font-extrabold text-orange-700 mt-1 tabular-nums">
+                {formatFinanceAmount(filteredEntriesSummary.totalOperatingExpense)}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">المسحوبات</p>
+              <p className="text-sm font-extrabold text-purple-700 mt-1 tabular-nums">
+                {formatFinanceAmount(filteredEntriesSummary.totalWithdrawals)}
+              </p>
+            </Card>
+            <Card className="p-3.5 col-span-2 md:col-span-1">
               <p className="text-[11px] font-semibold text-slate-500">الصافي للفترة</p>
               <p
                 className={`text-sm font-extrabold mt-1 tabular-nums ${
@@ -1189,12 +1419,6 @@ export function FinanceView({
                 }`}
               >
                 {formatFinanceAmount(filteredEntriesSummary.netBalance)}
-              </p>
-            </Card>
-            <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">مبالغ معلقة / متأخرة</p>
-              <p className="text-sm font-extrabold text-amber-700 mt-1 tabular-nums">
-                {formatFinanceAmount(filteredEntriesSummary.pendingAmount)}
               </p>
             </Card>
           </div>
@@ -1244,11 +1468,9 @@ export function FinanceView({
                             </td>
                             <td className="py-3 px-4">
                               <span
-                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                                  entry.type === 'income'
-                                    ? 'bg-emerald-50 text-emerald-700'
-                                    : 'bg-rose-50 text-rose-700'
-                                }`}
+                                className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${getEntryTypeBadgeClass(
+                                  entry.type
+                                )}`}
                               >
                                 {getEntryTypeLabel(entry.type)}
                               </span>
@@ -1277,9 +1499,9 @@ export function FinanceView({
                               )}
                             </td>
                             <td
-                              className={`py-3 px-4 font-extrabold tabular-nums ${
-                                entry.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
-                              }`}
+                              className={`py-3 px-4 font-extrabold tabular-nums ${getEntryAmountTextClass(
+                                entry.type
+                              )}`}
                             >
                               {formatFinanceAmount(entry.amount, entry.currency)}
                             </td>
@@ -1339,9 +1561,9 @@ export function FinanceView({
                         </p>
                       </div>
                       <span
-                        className={`text-xs font-extrabold tabular-nums ${
-                          entry.type === 'income' ? 'text-emerald-700' : 'text-rose-700'
-                        }`}
+                        className={`text-xs font-extrabold tabular-nums ${getEntryAmountTextClass(
+                          entry.type
+                        )}`}
                       >
                         {formatFinanceAmount(entry.amount, entry.currency)}
                       </span>
@@ -1434,6 +1656,91 @@ export function FinanceView({
             >
               توليد رواتب شهر {salaryMonthFilter || getCurrentMonthYM()} لجميع الموظفين النشطين
             </Button>
+          </Card>
+
+          {/* Fixed Base Salaries Directory (SUPER_ADMIN only) */}
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">
+                  الرواتب الثابتة للموظفين ({fixedSalaryEmployees.length})
+                </h3>
+                <p className="text-[11px] text-slate-500">
+                  يُستخدم الراتب الثابت تلقائياً عند توليد رواتب كل شهر ويمكنك تعديله في أي وقت.
+                </p>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                leftIcon={<Plus className="w-3.5 h-3.5" />}
+                onClick={() => openProfileModalForEmployee()}
+              >
+                إضافة / تعديل راتب ثابت
+              </Button>
+            </div>
+
+            {fixedSalaryEmployees.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">
+                لا يوجد موظفون نشطون مطابقون في النطاق المحدد.
+              </p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 font-bold">الموظف</th>
+                      <th className="py-2.5 px-3 font-bold">الشركة</th>
+                      <th className="py-2.5 px-3 font-bold">القسم / المسمى</th>
+                      <th className="py-2.5 px-3 font-bold">الراتب الثابت</th>
+                      <th className="py-2.5 px-3 font-bold">ملاحظات</th>
+                      <th className="py-2.5 px-3 font-bold text-center">إدارة الراتب الثابت</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {fixedSalaryEmployees.map(emp => {
+                      const profile = salaryProfileByEmployeeId[emp.id];
+                      return (
+                        <tr key={emp.id} className="hover:bg-slate-50/70 transition-colors">
+                          <td className="py-2.5 px-3 font-bold text-slate-900">
+                            {emp.displayName || emp.fullName || emp.email}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-700">
+                            {companyMap[emp.companyId || '']?.name || emp.companyId}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-500">
+                            {emp.department || '—'} {emp.position ? `• ${emp.position}` : ''}
+                          </td>
+                          <td className="py-2.5 px-3 tabular-nums">
+                            {profile ? (
+                              <span className="font-extrabold text-emerald-700">
+                                {formatFinanceAmount(profile.baseSalary, profile.currency)}
+                              </span>
+                            ) : (
+                              <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-[11px] font-semibold">
+                                غير محدد بعد
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 text-slate-500 max-w-[200px] truncate">
+                            {profile?.notes || '—'}
+                          </td>
+                          <td className="py-2.5 px-3 text-center">
+                            <button
+                              type="button"
+                              onClick={() => openProfileModalForEmployee(emp)}
+                              className="px-3 py-1 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                            >
+                              <Edit2 className="w-3 h-3" />
+                              <span>{profile ? 'تغيير الراتب' : 'تعيين راتب'}</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </Card>
 
           {filteredSalaries.length === 0 ? (
@@ -1860,10 +2167,18 @@ export function FinanceView({
             <Select
               label="نوع الحركة *"
               value={entryType}
-              onChange={e => setEntryType(e.target.value as FinanceEntryType)}
+              onChange={e => {
+                const nextType = e.target.value as FinanceEntryType;
+                setEntryType(nextType);
+                if (!editingEntry) {
+                  setEntryCategory(getDefaultCategoryForType(nextType));
+                }
+              }}
               options={[
-                { label: 'إيراد (Income)', value: 'income' },
-                { label: 'مصروف (Expense)', value: 'expense' },
+                { label: 'إيرادات', value: 'income' },
+                { label: 'مصروفات', value: 'expense' },
+                { label: 'مصاريف تشغيلية', value: 'operating_expense' },
+                { label: 'مسحوبات', value: 'withdrawal' },
               ]}
             />
           </div>
@@ -2006,6 +2321,11 @@ export function FinanceView({
                   emp => isActiveStatus(emp.status) && emp.companyId === nextCid
                 );
                 setSalaryEmployeeId(first?.id || '');
+                if (!editingSalary && first) {
+                  const defaults = resolveEmployeeDefaultBaseSalary(first.id);
+                  setSalaryBase(String(defaults.baseSalary));
+                  setSalaryCurrency(defaults.currency);
+                }
               }}
               options={subsidiaryOptions}
             />
@@ -2014,7 +2334,15 @@ export function FinanceView({
               label="الموظف *"
               disabled={Boolean(editingSalary)}
               value={salaryEmployeeId}
-              onChange={e => setSalaryEmployeeId(e.target.value)}
+              onChange={e => {
+                const nextEmpId = e.target.value;
+                setSalaryEmployeeId(nextEmpId);
+                if (!editingSalary && nextEmpId) {
+                  const defaults = resolveEmployeeDefaultBaseSalary(nextEmpId);
+                  setSalaryBase(String(defaults.baseSalary));
+                  setSalaryCurrency(defaults.currency);
+                }
+              }}
               options={
                 salaryModalEmployees.length > 0
                   ? salaryModalEmployees.map(emp => ({
@@ -2069,6 +2397,16 @@ export function FinanceView({
               onChange={e => setSalaryDeductions(e.target.value)}
             />
           </div>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={salarySaveAsFixed}
+              onChange={e => setSalarySaveAsFixed(e.target.checked)}
+              className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
+            />
+            <span>حفظ / تحديث الراتب الأساسي كراتب ثابت دائم لهذا الموظف</span>
+          </label>
 
           <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center justify-between text-xs">
             <span className="font-bold text-emerald-900">صافي الراتب المستحق:</span>
@@ -2128,6 +2466,122 @@ export function FinanceView({
               disabled={!salaryEmployeeId}
             >
               {editingSalary ? 'حفظ التعديلات' : 'حفظ سجل الراتب'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ================================================================== */}
+      {/* MODAL: SET / EDIT FIXED SALARY PROFILE                             */}
+      {/* ================================================================== */}
+      <Modal
+        isOpen={isProfileModalOpen}
+        onClose={() => setIsProfileModalOpen(false)}
+        title="تعيين / تعديل الراتب الثابت للموظف"
+        subtitle="يُعتمد تلقائياً في مسيّر الرواتب الشهري ويمكن تغييره في أي وقت"
+        maxWidth="md"
+      >
+        <form onSubmit={handleSaveSalaryProfile} className="space-y-4" dir="rtl">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="الشركة التابعة *"
+              value={profileCompanyId}
+              onChange={e => {
+                const nextCid = e.target.value;
+                setProfileCompanyId(nextCid);
+                const first = employees.find(
+                  emp => isActiveStatus(emp.status) && emp.companyId === nextCid
+                );
+                setProfileEmployeeId(first?.id || '');
+                if (first) {
+                  const defaults = resolveEmployeeDefaultBaseSalary(first.id);
+                  setProfileBaseSalary(String(defaults.baseSalary));
+                  setProfileCurrency(defaults.currency);
+                  setProfileNotes(salaryProfileByEmployeeId[first.id]?.notes || '');
+                } else {
+                  setProfileBaseSalary('0');
+                  setProfileCurrency('EGP');
+                  setProfileNotes('');
+                }
+              }}
+              options={subsidiaryOptions}
+            />
+
+            <Select
+              label="الموظف *"
+              value={profileEmployeeId}
+              onChange={e => {
+                const nextEmpId = e.target.value;
+                setProfileEmployeeId(nextEmpId);
+                if (nextEmpId) {
+                  const defaults = resolveEmployeeDefaultBaseSalary(nextEmpId);
+                  setProfileBaseSalary(String(defaults.baseSalary));
+                  setProfileCurrency(defaults.currency);
+                  setProfileNotes(salaryProfileByEmployeeId[nextEmpId]?.notes || '');
+                }
+              }}
+              options={
+                employees.filter(emp => isActiveStatus(emp.status) && emp.companyId === profileCompanyId)
+                  .length > 0
+                  ? employees
+                      .filter(emp => isActiveStatus(emp.status) && emp.companyId === profileCompanyId)
+                      .map(emp => ({
+                        label: emp.displayName || emp.fullName || emp.email,
+                        value: emp.id,
+                      }))
+                  : [{ label: 'لا يوجد موظفون نشطون في هذه الشركة', value: '' }]
+              }
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="الراتب الثابت الأساسي *"
+              type="number"
+              min="0"
+              step="0.01"
+              required
+              value={profileBaseSalary}
+              onChange={e => setProfileBaseSalary(e.target.value)}
+            />
+            <Select
+              label="العملة *"
+              value={profileCurrency}
+              onChange={e => setProfileCurrency(e.target.value)}
+              options={FINANCE_CURRENCIES.map(c => ({ label: c, value: c }))}
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={profileSyncPending}
+              onChange={e => setProfileSyncPending(e.target.checked)}
+              className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
+            />
+            <span>تطبيق الراتب الجديد على سجلات الرواتب قيد الانتظار لهذا الموظف</span>
+          </label>
+
+          <Textarea
+            label="ملاحظات الراتب الثابت"
+            rows={2}
+            value={profileNotes}
+            onChange={e => setProfileNotes(e.target.value)}
+            placeholder="أي تفاصيل أو بنود متفق عليها..."
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsProfileModalOpen(false)}>
+              إلغاء
+            </Button>
+            <Button
+              type="submit"
+              variant="primary"
+              size="sm"
+              isLoading={isSavingProfile}
+              disabled={!profileEmployeeId}
+            >
+              حفظ الراتب الثابت
             </Button>
           </div>
         </form>

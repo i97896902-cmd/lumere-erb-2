@@ -6,6 +6,7 @@ import {
   computeInvoiceTotals,
   computeSalaryNet,
   filterFinanceEntries,
+  getEntryTypeLabel,
   resolveInvoiceEffectiveStatus,
   sanitizeExcelSheetName,
   suggestNextInvoiceNumber,
@@ -73,7 +74,7 @@ test('resolveInvoiceEffectiveStatus detects overdue sent/partial invoices withou
   );
 });
 
-test('computeEntriesSummary and filterFinanceEntries calculate metrics excluding cancelled entries', () => {
+test('computeEntriesSummary and filterFinanceEntries calculate income, general/operating expenses, and withdrawals accurately', () => {
   const entries: FinanceEntry[] = [
     {
       id: 'e1',
@@ -104,6 +105,34 @@ test('computeEntriesSummary and filterFinanceEntries calculate metrics excluding
       updatedAt: '2026-03-10T00:00:00Z',
     },
     {
+      id: 'e2b',
+      companyId: 'lumere',
+      type: 'operating_expense',
+      category: 'تشغيل ومرافق',
+      title: 'فواتير كهرباء وإنترنت',
+      amount: 2500,
+      currency: 'EGP',
+      date: '2026-03-12',
+      status: 'paid',
+      createdBy: 'sa',
+      createdAt: '2026-03-12T00:00:00Z',
+      updatedAt: '2026-03-12T00:00:00Z',
+    },
+    {
+      id: 'e2c',
+      companyId: 'lumere',
+      type: 'withdrawal',
+      category: 'مسحوبات شخصية',
+      title: 'مسحوبات الشركاء',
+      amount: 3000,
+      currency: 'EGP',
+      date: '2026-03-15',
+      status: 'paid',
+      createdBy: 'sa',
+      createdAt: '2026-03-15T00:00:00Z',
+      updatedAt: '2026-03-15T00:00:00Z',
+    },
+    {
       id: 'e3',
       companyId: 'nex-aura',
       type: 'expense',
@@ -121,8 +150,12 @@ test('computeEntriesSummary and filterFinanceEntries calculate metrics excluding
 
   const summary = computeEntriesSummary(entries);
   assert.equal(summary.totalIncome, 20000);
-  assert.equal(summary.totalExpense, 5000);
-  assert.equal(summary.netBalance, 15000);
+  assert.equal(summary.totalGeneralExpense, 5000);
+  assert.equal(summary.totalOperatingExpense, 2500);
+  assert.equal(summary.totalExpense, 7500);
+  assert.equal(summary.totalWithdrawals, 3000);
+  assert.equal(summary.operatingNet, 12500);
+  assert.equal(summary.netBalance, 9500);
   assert.equal(summary.pendingAmount, 5000);
 
   const lumereMarch = filterFinanceEntries(entries, {
@@ -134,6 +167,20 @@ test('computeEntriesSummary and filterFinanceEntries calculate metrics excluding
     lumereMarch.map(e => e.id),
     ['e1']
   );
+
+  assert.deepEqual(
+    filterFinanceEntries(entries, { type: 'operating_expense' }).map(e => e.id),
+    ['e2b']
+  );
+  assert.deepEqual(
+    filterFinanceEntries(entries, { type: 'withdrawal' }).map(e => e.id),
+    ['e2c']
+  );
+
+  assert.equal(getEntryTypeLabel('income'), 'إيرادات');
+  assert.equal(getEntryTypeLabel('expense'), 'مصروفات');
+  assert.equal(getEntryTypeLabel('operating_expense'), 'مصاريف تشغيلية');
+  assert.equal(getEntryTypeLabel('withdrawal'), 'مسحوبات');
 
   const salaries: FinanceSalary[] = [
     {
@@ -182,6 +229,10 @@ test('computeEntriesSummary and filterFinanceEntries calculate metrics excluding
     invoices,
     todayStr: '2026-03-20',
   });
+  assert.equal(overview.totalGeneralExpense, 5000);
+  assert.equal(overview.totalOperatingExpense, 2500);
+  assert.equal(overview.totalWithdrawals, 3000);
+  assert.equal(overview.netBalance, 9500);
   assert.equal(overview.totalPayroll, 9000);
   assert.equal(overview.paidPayroll, 9000);
   assert.equal(overview.unpaidInvoicesAmount, 8000);

@@ -578,7 +578,7 @@ service cloud.firestore {
           'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidCompanyId(data.companyId)
-        && data.type in ['income', 'expense']
+        && data.type in ['income', 'expense', 'operating_expense', 'withdrawal']
         && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
         && data.amount is number && data.amount > 0 && data.amount <= 1000000000
@@ -621,6 +621,26 @@ service cloud.firestore {
         && isValidId(data.createdBy)
         && isOptionalString(data, 'id', 128)
         && isOptionalString(data, 'paidAt', 64)
+        && isOptionalString(data, 'notes', 2000)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFinanceSalaryProfile(data) {
+      return data.keys().hasAll([
+          'companyId', 'employeeId', 'employeeName', 'baseSalary', 'currency', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'employeeId', 'employeeName', 'baseSalary',
+          'currency', 'notes', 'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && isValidId(data.employeeId)
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 150
+        && data.baseSalary is number && data.baseSalary >= 0 && data.baseSalary <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'id', 128)
         && isOptionalString(data, 'notes', 2000)
         && isOptionalString(data, 'createdAt', 64)
         && isOptionalString(data, 'updatedAt', 64);
@@ -780,7 +800,7 @@ service cloud.firestore {
           )
         );
 
-      allow delete: if isVerifiedUser() && isValidId(userId) && isSuperAdmin();
+      allow delete: if isVerifiedUser() && isValidId(userId) && isSuperAdmin() && userId != request.auth.uid;
     }
 
     // =========================================================================
@@ -1172,6 +1192,32 @@ service cloud.firestore {
         && assigneeMatchesCompany(request.resource.data.employeeId, request.resource.data.companyId);
 
       allow delete: if isVerifiedUser() && isValidId(salaryId) && isSuperAdmin();
+    }
+
+    match /finance_salary_profiles/{profileId} {
+      allow get: if isValidId(profileId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(profileId)
+        && isSuperAdmin()
+        && isValidFinanceSalaryProfile(incoming())
+        && request.resource.data.companyId != 'lumere-group'
+        && request.resource.data.employeeId == profileId
+        && request.resource.data.createdBy == request.auth.uid
+        && assigneeMatchesCompany(request.resource.data.employeeId, request.resource.data.companyId);
+
+      allow update: if isVerifiedUser()
+        && isValidId(profileId)
+        && isSuperAdmin()
+        && isValidFinanceSalaryProfile(incoming())
+        && isImmutableField('createdAt')
+        && isImmutableField('createdBy')
+        && request.resource.data.employeeId == profileId
+        && request.resource.data.companyId != 'lumere-group'
+        && assigneeMatchesCompany(request.resource.data.employeeId, request.resource.data.companyId);
+
+      allow delete: if isVerifiedUser() && isValidId(profileId) && isSuperAdmin();
     }
 
     match /finance_invoices/{invoiceId} {

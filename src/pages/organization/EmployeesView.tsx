@@ -9,6 +9,8 @@ import {
   UserX,
   Layers,
   UserCog,
+  Trash2,
+  AlertCircle,
 } from 'lucide-react';
 import { Card, EmptyState } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -23,6 +25,7 @@ import { DataService } from '../../services/data/dataService';
 import { PrivilegedService } from '../../services/firebase/privilegedService';
 import { DEFAULT_SUBSIDIARY_ID } from '../../config/companies';
 import {
+  canDeleteEmployee,
   canManageCompanyUsers,
   getAssignableRoles,
   getRoleArabicLabel,
@@ -75,6 +78,8 @@ export function EmployeesView({
   const [formPhoneError, setFormPhoneError] = useState<string | null>(null);
   const [formManagerId, setFormManagerId] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [deleteTargetEmp, setDeleteTargetEmp] = useState<User | null>(null);
+  const [isDeletingEmp, setIsDeletingEmp] = useState(false);
 
   const canManageCurrentScope = canManageCompanyUsers(currentUser, defaultWriteCompanyId);
   const assignableRoles = useMemo(() => getAssignableRoles(currentUser), [currentUser]);
@@ -262,6 +267,22 @@ export function EmployeesView({
     }
   };
 
+  const handleConfirmDeleteEmployee = async () => {
+    if (!currentUser || !deleteTargetEmp) return;
+    setIsDeletingEmp(true);
+    try {
+      await DataService.deleteUser(deleteTargetEmp.id, currentUser, deleteTargetEmp);
+      showToast(`تم حذف الموظف ${deleteTargetEmp.displayName} بنجاح`, 'success');
+      setDeleteTargetEmp(null);
+      onRefreshEmployees();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'تعذر حذف الموظف';
+      showToast(msg, 'error');
+    } finally {
+      setIsDeletingEmp(false);
+    }
+  };
+
   return (
     <div className="space-y-5" dir="rtl">
       {/* Header */}
@@ -354,6 +375,7 @@ export function EmployeesView({
             const empCompanyId = getUserCompanyId(emp);
             const empCompany = getCompanyById(empCompanyId);
             const canEditEmp = canManageCompanyUsers(currentUser, empCompanyId);
+            const canDeleteEmp = canDeleteEmployee(currentUser, emp);
             const empInitials = (emp.displayName || emp.email || 'EM').slice(0, 2).toUpperCase();
 
             return (
@@ -446,34 +468,50 @@ export function EmployeesView({
                     </div>
                   </div>
 
-                  {canEditEmp && (
-                    <div className="flex items-center justify-end gap-2 pt-1">
-                      <button
-                        onClick={() => openEditModal(emp)}
-                        className="px-2.5 py-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-[#F1F3F5] text-xs flex items-center gap-1 font-medium transition-colors cursor-pointer"
-                        title="تعديل البيانات والصلاحيات"
-                      >
-                        <Edit2 className="w-3.5 h-3.5" /> تعديل
-                      </button>
-                      <button
-                        onClick={() => toggleStatus(emp)}
-                        className={`px-2.5 py-1.5 rounded-full text-xs flex items-center gap-1 font-medium transition-colors cursor-pointer ${
-                          empActive
-                            ? 'text-amber-600 hover:bg-amber-50'
-                            : 'text-[#16A34A] hover:bg-[#E8F8EE]'
-                        }`}
-                        title={empActive ? 'تجميد الحساب' : 'تنشيط الحساب'}
-                      >
-                        {empActive ? (
-                          <>
-                            <UserX className="w-3.5 h-3.5" /> تجميد
-                          </>
-                        ) : (
-                          <>
-                            <UserCheck className="w-3.5 h-3.5" /> تنشيط
-                          </>
-                        )}
-                      </button>
+                  {(canEditEmp || canDeleteEmp) && (
+                    <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      {canEditEmp && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => openEditModal(emp)}
+                            className="px-2.5 py-1.5 rounded-full text-slate-500 hover:text-slate-900 hover:bg-[#F1F3F5] text-xs flex items-center gap-1 font-medium transition-colors cursor-pointer"
+                            title="تعديل البيانات والصلاحيات"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" /> تعديل
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => toggleStatus(emp)}
+                            className={`px-2.5 py-1.5 rounded-full text-xs flex items-center gap-1 font-medium transition-colors cursor-pointer ${
+                              empActive
+                                ? 'text-amber-600 hover:bg-amber-50'
+                                : 'text-[#16A34A] hover:bg-[#E8F8EE]'
+                            }`}
+                            title={empActive ? 'تجميد الحساب' : 'تنشيط الحساب'}
+                          >
+                            {empActive ? (
+                              <>
+                                <UserX className="w-3.5 h-3.5" /> تجميد
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5" /> تنشيط
+                              </>
+                            )}
+                          </button>
+                        </>
+                      )}
+                      {canDeleteEmp && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteTargetEmp(emp)}
+                          className="px-2.5 py-1.5 rounded-full text-rose-600 hover:bg-rose-50 text-xs flex items-center gap-1 font-medium transition-colors cursor-pointer"
+                          title="حذف الموظف نهائياً"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" /> حذف
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
@@ -618,6 +656,52 @@ export function EmployeesView({
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Delete Employee Confirmation Modal */}
+      <Modal
+        isOpen={Boolean(deleteTargetEmp)}
+        onClose={() => !isDeletingEmp && setDeleteTargetEmp(null)}
+        title="تأكيد حذف الموظف"
+        subtitle="هذا الإجراء متاح لمدير المجموعة الأعلى فقط"
+        maxWidth="sm"
+      >
+        {deleteTargetEmp && (
+          <div className="space-y-4" dir="rtl">
+            <div className="rounded-2xl bg-rose-50 border border-rose-200 p-4 flex items-start gap-3 text-xs text-rose-900">
+              <AlertCircle className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+              <div className="space-y-1 leading-relaxed">
+                <p className="font-bold">
+                  هل أنت متأكد من حذف الموظف &quot;{deleteTargetEmp.displayName}&quot;؟
+                </p>
+                <p className="text-rose-800">
+                  سيتم إزالة حسابه من دليل الموظفين وإيقاف وصوله للنظام فوراً مع الإبقاء على سجلات المهام والرواتب التاريخية.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={isDeletingEmp}
+                onClick={() => setDeleteTargetEmp(null)}
+              >
+                إلغاء
+              </Button>
+              <Button
+                type="button"
+                variant="danger"
+                size="sm"
+                isLoading={isDeletingEmp}
+                onClick={handleConfirmDeleteEmployee}
+              >
+                تأكيد الحذف
+              </Button>
+            </div>
+          </div>
+        )}
       </Modal>
     </div>
   );

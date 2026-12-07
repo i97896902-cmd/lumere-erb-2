@@ -16,8 +16,10 @@ import {
   TaskStatus,
   User,
   FinanceEntry,
+  FinanceEntryType,
   FinanceEntryStatus,
   FinanceSalary,
+  FinanceSalaryProfile,
   FinanceInvoice,
   FinanceInvoiceStatus,
   FinanceSourceType,
@@ -30,6 +32,7 @@ import {
 } from '../../config/companies';
 import {
   canAssignRole,
+  canDeleteEmployee,
   getUserCompanyId,
   isPendingStatus,
   isSuperAdmin,
@@ -75,6 +78,7 @@ interface LocalStoreState {
   reports: StoredReport[];
   financeEntries: FinanceEntry[];
   financeSalaries: FinanceSalary[];
+  financeSalaryProfiles: FinanceSalaryProfile[];
   financeInvoices: FinanceInvoice[];
 }
 
@@ -96,6 +100,7 @@ const listeners: Record<StoreKey, Set<Listener>> = {
   reports: new Set(),
   financeEntries: new Set(),
   financeSalaries: new Set(),
+  financeSalaryProfiles: new Set(),
   financeInvoices: new Set(),
 };
 
@@ -133,6 +138,7 @@ function createInitialState(): LocalStoreState {
     reports: [],
     financeEntries: [],
     financeSalaries: [],
+    financeSalaryProfiles: [],
     financeInvoices: [],
   };
 }
@@ -169,6 +175,7 @@ function readState(): LocalStoreState {
       reports: Array.isArray(parsed.reports) ? parsed.reports : [],
       financeEntries: Array.isArray(parsed.financeEntries) ? parsed.financeEntries : [],
       financeSalaries: Array.isArray(parsed.financeSalaries) ? parsed.financeSalaries : [],
+      financeSalaryProfiles: Array.isArray(parsed.financeSalaryProfiles) ? parsed.financeSalaryProfiles : [],
       financeInvoices: Array.isArray(parsed.financeInvoices) ? parsed.financeInvoices : [],
     };
     return cachedState;
@@ -533,6 +540,41 @@ export const LocalDataService = {
         metadata: 'تم تحديث بيانات الموظف',
       });
     }
+  },
+
+  async deleteUser(
+    userId: string,
+    actor: User,
+    targetUser?: Partial<Pick<User, 'id' | 'uid' | 'email' | 'displayName' | 'companyId'>>
+  ): Promise<void> {
+    if (!actor || !isSuperAdmin(actor)) {
+      throw new Error('صلاحية مرفوضة: حذف الموظفين متاح لمدير المجموعة الأعلى فقط.');
+    }
+    const state = readState();
+    const existing: Partial<Pick<User, 'id' | 'uid' | 'email' | 'displayName' | 'companyId'>> =
+      state.users.find(u => u.id === userId) || targetUser || { id: userId };
+    if (!canDeleteEmployee(actor, existing)) {
+      throw new Error('لا يمكن حذف هذا الحساب.');
+    }
+
+    const now = new Date().toISOString();
+    state.users = state.users.filter(u => u.id !== userId);
+    state.financeSalaryProfiles = state.financeSalaryProfiles.filter(
+      p => p.employeeId !== userId && p.id !== userId
+    );
+    persistState(['users', 'financeSalaryProfiles']);
+
+    await this.logActivity({
+      companyId: resolveDocCompanyId(existing.companyId, actor),
+      actorId: actor.id,
+      actorName: actor.displayName,
+      actorRole: normalizeRole(actor.role, actor.email),
+      action: 'Employee Deleted',
+      target: existing.displayName || `Employee #${userId.slice(-4)}`,
+      targetId: userId,
+      timestamp: now,
+      metadata: 'تم حذف حساب الموظف من النظام',
+    });
   },
 
   // ==========================================
@@ -1341,7 +1383,7 @@ export const LocalDataService = {
       sourceType: FinanceSourceType;
       sourceId: string;
       companyId: string;
-      type: 'income' | 'expense';
+      type: FinanceEntryType;
       category: string;
       title: string;
       amount: number;
@@ -1732,6 +1774,132 @@ export const LocalDataService = {
       targetId: salaryId,
       timestamp: now,
       metadata: 'حذف سجل رواتب مقيد الصلاحية',
+    });
+  },
+
+  async getFinanceSalaryProfiles(
+    companyId?: string | null,
+    actor?: User | null
+  ): Promise<FinanceSalaryProfile[]> {
+    assertSuperAdminActor(actor);
+    return sortByIsoDesc(
+      filterByCompany(readState().financeSalaryProfiles, companyId),
+      p => p.updatedAt || p.createdAt
+    );
+  },
+
+  subscribeFinanceSalaryProfiles(
+    callback: (profiles: FinanceSalaryProfile[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeSalaryProfiles', () => {
+      callback(
+        sortByIsoDesc(
+          filterByCompany(readState().financeSalaryProfiles, companyId),
+          p => p.updatedAt || p.createdAt
+        )
+      );
+    });
+  },
+
+  async upsertFinanceSalaryProfile(
+    profileData: Omit<FinanceSalaryProfile, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
+    actor: User,
+    options?: { syncPendingSalaries?: boolean }
+  ): Promise<FinanceSalaryProfile> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(profileData.companyId, safeActor);
+    const baseSalary = roundCurrency(Math.max(0, Number(profileData.baseSalary) || 0));
+    const currency = (profileData.currency || 'EGP').trim() || 'EGP';
+
+    const existing = state.financeSalaryProfiles.find(
+      p => p.id === profileData.employeeId || p.employeeId === profileData.employeeId
+    );
+    const nextProfile: FinanceSalaryProfile = stripUndefined({
+      id: profileData.employeeId,
+      companyId: targetCompanyId,
+      employeeId: profileData.employeeId,
+      employeeName: profileData.employeeName,
+      baseSalary,
+      currency,
+      notes: profileData.notes,
+      createdBy: existing?.createdBy || safeActor.id,
+      createdAt: existing?.createdAt || now,
+      updatedAt: now,
+    });
+
+    if (existing) {
+      state.financeSalaryProfiles = state.financeSalaryProfiles.map(p =>
+        p.id === existing.id ? nextProfile : p
+      );
+    } else {
+      state.financeSalaryProfiles.unshift(nextProfile);
+    }
+
+    if (options?.syncPendingSalaries) {
+      state.financeSalaries = state.financeSalaries.map(s => {
+        if (s.employeeId !== profileData.employeeId || s.status !== 'pending') return s;
+        return {
+          ...s,
+          baseSalary,
+          currency,
+          netSalary: computeSalaryNet(baseSalary, Number(s.bonus) || 0, Number(s.deductions) || 0),
+          updatedAt: now,
+        };
+      });
+      persistState(['financeSalaryProfiles', 'financeSalaries']);
+    } else {
+      persistState(['financeSalaryProfiles']);
+    }
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Salary Profile Updated',
+      target: 'راتب ثابت لموظف (مقيد للمدير الأعلى)',
+      targetId: profileData.employeeId,
+      timestamp: now,
+      metadata: 'تحديث الراتب الثابت لموظف مقيد الصلاحية',
+    });
+
+    return nextProfile;
+  },
+
+  async deleteFinanceSalaryProfile(
+    profileId: string,
+    actor: User,
+    companyId?: string
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeSalaryProfiles.find(
+      p => p.id === profileId || p.employeeId === profileId
+    );
+    state.financeSalaryProfiles = state.financeSalaryProfiles.filter(
+      p => p.id !== profileId && p.employeeId !== profileId
+    );
+    persistState(['financeSalaryProfiles']);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Salary Profile Updated',
+      target: 'راتب ثابت لموظف (مقيد للمدير الأعلى)',
+      targetId: profileId,
+      timestamp: now,
+      metadata: 'حذف إعداد الراتب الثابت لموظف',
     });
   },
 

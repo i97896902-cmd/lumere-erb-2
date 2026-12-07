@@ -14,12 +14,16 @@ import { PARENT_COMPANY_ID } from '../config/companies';
 import { formatLocalDate } from './sanitize';
 
 export const FINANCE_CATEGORIES = [
-  'رواتب',
-  'إيجار',
-  'معدات',
-  'تسويق',
   'عملاء',
   'مشاريع',
+  'رواتب',
+  'إيجار',
+  'تشغيل ومرافق',
+  'اشتراكات وبرامج',
+  'صيانة',
+  'معدات',
+  'تسويق',
+  'مسحوبات شخصية',
   'أخرى',
 ] as const;
 
@@ -130,7 +134,11 @@ export function resolveInvoiceEffectiveStatus(
 
 export interface EntriesSummary {
   totalIncome: number;
+  totalGeneralExpense: number;
+  totalOperatingExpense: number;
   totalExpense: number;
+  totalWithdrawals: number;
+  operatingNet: number;
   netBalance: number;
   pendingAmount: number;
   count: number;
@@ -138,7 +146,9 @@ export interface EntriesSummary {
 
 export function computeEntriesSummary(entries: FinanceEntry[]): EntriesSummary {
   let totalIncome = 0;
-  let totalExpense = 0;
+  let totalGeneralExpense = 0;
+  let totalOperatingExpense = 0;
+  let totalWithdrawals = 0;
   let pendingAmount = 0;
 
   for (const entry of entries) {
@@ -148,7 +158,11 @@ export function computeEntriesSummary(entries: FinanceEntry[]): EntriesSummary {
     if (entry.type === 'income') {
       totalIncome += amount;
     } else if (entry.type === 'expense') {
-      totalExpense += amount;
+      totalGeneralExpense += amount;
+    } else if (entry.type === 'operating_expense') {
+      totalOperatingExpense += amount;
+    } else if (entry.type === 'withdrawal') {
+      totalWithdrawals += amount;
     }
 
     if (entry.status === 'pending' || entry.status === 'overdue') {
@@ -157,12 +171,20 @@ export function computeEntriesSummary(entries: FinanceEntry[]): EntriesSummary {
   }
 
   const roundedIncome = roundCurrency(totalIncome);
-  const roundedExpense = roundCurrency(totalExpense);
+  const roundedGeneralExpense = roundCurrency(totalGeneralExpense);
+  const roundedOperatingExpense = roundCurrency(totalOperatingExpense);
+  const roundedExpense = roundCurrency(roundedGeneralExpense + roundedOperatingExpense);
+  const roundedWithdrawals = roundCurrency(totalWithdrawals);
+  const operatingNet = roundCurrency(roundedIncome - roundedExpense);
 
   return {
     totalIncome: roundedIncome,
+    totalGeneralExpense: roundedGeneralExpense,
+    totalOperatingExpense: roundedOperatingExpense,
     totalExpense: roundedExpense,
-    netBalance: roundCurrency(roundedIncome - roundedExpense),
+    totalWithdrawals: roundedWithdrawals,
+    operatingNet,
+    netBalance: roundCurrency(operatingNet - roundedWithdrawals),
     pendingAmount: roundCurrency(pendingAmount),
     count: entries.length,
   };
@@ -170,7 +192,11 @@ export function computeEntriesSummary(entries: FinanceEntry[]): EntriesSummary {
 
 export interface FinanceOverviewSummary {
   totalIncome: number;
+  totalGeneralExpense: number;
+  totalOperatingExpense: number;
   totalExpense: number;
+  totalWithdrawals: number;
+  operatingNet: number;
   netBalance: number;
   pendingAmount: number;
   totalPayroll: number;
@@ -229,7 +255,11 @@ export function computeFinanceOverview(params: {
 
   return {
     totalIncome: entriesSummary.totalIncome,
+    totalGeneralExpense: entriesSummary.totalGeneralExpense,
+    totalOperatingExpense: entriesSummary.totalOperatingExpense,
     totalExpense: entriesSummary.totalExpense,
+    totalWithdrawals: entriesSummary.totalWithdrawals,
+    operatingNet: entriesSummary.operatingNet,
     netBalance: entriesSummary.netBalance,
     pendingAmount: entriesSummary.pendingAmount,
     totalPayroll: roundCurrency(totalPayroll),
@@ -342,7 +372,18 @@ export function sanitizeExcelSheetName(name: string): string {
 }
 
 export function getEntryTypeLabel(type: FinanceEntryType): string {
-  return type === 'income' ? 'إيراد' : 'مصروف';
+  switch (type) {
+    case 'income':
+      return 'إيرادات';
+    case 'expense':
+      return 'مصروفات';
+    case 'operating_expense':
+      return 'مصاريف تشغيلية';
+    case 'withdrawal':
+      return 'مسحوبات';
+    default:
+      return type;
+  }
 }
 
 export function getEntryStatusLabel(status: FinanceEntryStatus): string {

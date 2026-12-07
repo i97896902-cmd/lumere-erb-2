@@ -393,6 +393,7 @@ export type ActivityAction =
   | 'Task Rejected'
   | 'Employee Created'
   | 'Employee Updated'
+  | 'Employee Deleted'
   | 'Client Created'
   | 'Client Updated'
   | 'Client Deleted'
@@ -412,6 +413,7 @@ export type ActivityAction =
   | 'Salary Updated'
   | 'Salary Paid'
   | 'Salary Deleted'
+  | 'Salary Profile Updated'
   | 'Invoice Created'
   | 'Invoice Updated'
   | 'Invoice Deleted'
@@ -442,7 +444,7 @@ export interface TaskFilterOptions {
   dateFilter: 'all' | 'today' | 'this_week' | 'overdue';
 }
 
-export type FinanceEntryType = 'income' | 'expense';
+export type FinanceEntryType = 'income' | 'expense' | 'operating_expense' | 'withdrawal';
 export type FinanceEntryStatus = 'paid' | 'pending' | 'overdue' | 'cancelled';
 export type FinanceSourceType = 'salary' | 'invoice';
 
@@ -482,6 +484,19 @@ export interface FinanceSalary {
   currency: string;
   status: FinanceSalaryStatus;
   paidAt?: string;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceSalaryProfile {
+  id: string; // matches employeeId
+  companyId: string;
+  employeeId: string;
+  employeeName: string;
+  baseSalary: number;
+  currency: string;
   notes?: string;
   createdBy: string;
   createdAt: string;

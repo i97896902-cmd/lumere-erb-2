@@ -20,6 +20,7 @@ import {
   canViewReports,
   canViewFinance,
   canManageFinance,
+  canDeleteEmployee,
   canAssignRole,
   getAssignableRoles,
   validateTaskAssignment,
@@ -705,5 +706,27 @@ test('canSendTaskWhatsApp enforces role, active status, company, and manager sco
   assert.equal(canSendTaskWhatsApp(pendingUser, designTask, employees), false);
   assert.equal(canSendTaskWhatsApp(null, designTask, employees), false);
   assert.equal(canSendTaskWhatsApp(superAdmin, null, employees), false);
+});
+
+test('canDeleteEmployee restricts deletion strictly to active SUPER_ADMIN and protects self and primary super admin', () => {
+  const primarySuperAdmin = {
+    id: 'u-primary',
+    uid: 'u-primary',
+    role: 'SUPER_ADMIN' as const,
+    email: PRIMARY_SUPER_ADMIN_EMAIL,
+    status: 'active' as const,
+  };
+
+  assert.equal(canDeleteEmployee(superAdmin, ordarkEmployee), true);
+  assert.equal(canDeleteEmployee(superAdmin, lumereAdmin), true);
+  assert.equal(canDeleteEmployee(superAdmin, superAdmin), false);
+  assert.equal(canDeleteEmployee(superAdmin, primarySuperAdmin), false);
+  assert.equal(canDeleteEmployee(primarySuperAdmin, primarySuperAdmin), false);
+
+  assert.equal(canDeleteEmployee(lumereAdmin, ordarkEmployee), false);
+  assert.equal(canDeleteEmployee(nexAuraManager, ordarkEmployee), false);
+  assert.equal(canDeleteEmployee(ordarkEmployee, ordarkEmployee), false);
+  assert.equal(canDeleteEmployee(pendingUser, ordarkEmployee), false);
+  assert.equal(canDeleteEmployee(superAdmin, null), false);
 });
 

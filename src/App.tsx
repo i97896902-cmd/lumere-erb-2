@@ -40,6 +40,7 @@ import {
   Equipment,
   FinanceEntry,
   FinanceSalary,
+  FinanceSalaryProfile,
   FinanceInvoice,
 } from './types';
 import { DataService } from './services/data/dataService';
@@ -288,6 +289,7 @@ function LumereAppContent() {
   const [equipment, setEquipment] = useState<Equipment[]>([]);
   const [financeEntries, setFinanceEntries] = useState<FinanceEntry[]>([]);
   const [financeSalaries, setFinanceSalaries] = useState<FinanceSalary[]>([]);
+  const [financeSalaryProfiles, setFinanceSalaryProfiles] = useState<FinanceSalaryProfile[]>([]);
   const [financeInvoices, setFinanceInvoices] = useState<FinanceInvoice[]>([]);
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
@@ -318,6 +320,7 @@ function LumereAppContent() {
       setEquipment([]);
       setFinanceEntries([]);
       setFinanceSalaries([]);
+      setFinanceSalaryProfiles([]);
       setFinanceInvoices([]);
       setPendingUsers([]);
       return;
@@ -332,6 +335,7 @@ function LumereAppContent() {
       setEquipment([]);
       setFinanceEntries([]);
       setFinanceSalaries([]);
+      setFinanceSalaryProfiles([]);
       setFinanceInvoices([]);
       setPendingUsers([]);
       const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
@@ -352,6 +356,7 @@ function LumereAppContent() {
     setEquipment([]);
     setFinanceEntries([]);
     setFinanceSalaries([]);
+    setFinanceSalaryProfiles([]);
     setFinanceInvoices([]);
     setPendingUsers([]);
 
@@ -411,6 +416,16 @@ function LumereAppContent() {
         )
       : () => {};
 
+    const unsubFinanceSalaryProfiles = canViewFinance(currentUser)
+      ? DataService.subscribeFinanceSalaryProfiles(
+          fetchedProfiles => {
+            setFinanceSalaryProfiles(fetchedProfiles);
+          },
+          queryCompanyId,
+          currentUser
+        )
+      : () => {};
+
     const unsubFinanceInvoices = canViewFinance(currentUser)
       ? DataService.subscribeFinanceInvoices(
           fetchedInvoices => {
@@ -432,6 +447,7 @@ function LumereAppContent() {
       unsubPendingUsers();
       unsubFinanceEntries();
       unsubFinanceSalaries();
+      unsubFinanceSalaryProfiles();
       unsubFinanceInvoices();
     };
   }, [subscriptionScope, queryCompanyId, activeCompanyId, currentUser]);
@@ -596,13 +612,15 @@ function LumereAppContent() {
       if (tsks) setTasks(tsks);
       if (equip) setEquipment(equip);
       if (canViewFinance(currentUser)) {
-        const [fEntries, fSalaries, fInvoices] = await Promise.all([
+        const [fEntries, fSalaries, fSalaryProfiles, fInvoices] = await Promise.all([
           DataService.getFinanceEntries(queryCompanyId, currentUser),
           DataService.getFinanceSalaries(queryCompanyId, currentUser),
+          DataService.getFinanceSalaryProfiles(queryCompanyId, currentUser),
           DataService.getFinanceInvoices(queryCompanyId, currentUser),
         ]);
         setFinanceEntries(fEntries);
         setFinanceSalaries(fSalaries);
+        setFinanceSalaryProfiles(fSalaryProfiles);
         setFinanceInvoices(fInvoices);
       }
     } catch (err) {
@@ -816,6 +834,7 @@ function LumereAppContent() {
               <FinanceView
                 entries={financeEntries}
                 salaries={financeSalaries}
+                salaryProfiles={financeSalaryProfiles}
                 invoices={financeInvoices}
                 employees={employees}
                 clients={clients}
