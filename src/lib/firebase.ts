@@ -44,11 +44,14 @@ export const app = initializeApp(firebaseConfig);
 
 function createFirestoreClient(): Firestore {
   const isBrowser = typeof window !== 'undefined';
-  // Force HTTP long-polling in browser environments so buffering proxies, preview
-  // iframes, and mobile carriers do not stall WebChannel streams for 10s.
+  // Allow fast WebChannel streaming while automatically falling back to long-polling
+  // only when a buffering proxy is detected (avoiding forced XHR long-polling stalls).
   const baseSettings: FirestoreSettings = isBrowser
-    ? { experimentalForceLongPolling: true }
-    : {};
+    ? {
+        experimentalAutoDetectLongPolling: true,
+        ignoreUndefinedProperties: true,
+      }
+    : { ignoreUndefinedProperties: true };
 
   if (isBrowser) {
     try {
@@ -151,6 +154,9 @@ export function handleFirestoreError(
 }
 
 export async function ensureFirestoreNetwork(): Promise<void> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await enableNetwork(db);
   } catch {
@@ -160,6 +166,9 @@ export async function ensureFirestoreNetwork(): Promise<void> {
 
 // Validate Firestore connectivity non-blockingly at startup
 export async function testConnection(): Promise<boolean> {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return false;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
@@ -179,4 +188,14 @@ export async function testConnection(): Promise<boolean> {
 
 if (typeof window !== 'undefined') {
   void testConnection();
+  window.addEventListener('online', () => {
+    void ensureFirestoreNetwork();
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        void ensureFirestoreNetwork();
+      }
+    });
+  }
 }
