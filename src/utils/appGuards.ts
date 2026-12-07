@@ -86,3 +86,18 @@ export function formatUnauthorizedDomainMessage(hostname?: string | null): strin
   }
   return 'هذا النطاق غير مصرح به في Firebase Authentication. أضف النطاق الحالي إلى Authorized domains في إعدادات Firebase.';
 }
+
+/**
+ * Identifies Firestore offline / unreachable backend errors (WebChannel timeout,
+ * device offline, or unprovisioned Firestore API).
+ */
+export function isFirestoreOfflineError(error: unknown): boolean {
+  const code = (error as { code?: string })?.code;
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    code === 'unavailable' ||
+    msg.includes('the client is offline') ||
+    msg.includes('Could not reach Cloud Firestore backend') ||
+    msg.includes('Cloud Firestore API has not been used')
+  );
+}

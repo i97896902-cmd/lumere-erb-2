@@ -8,8 +8,22 @@ import {
   signOut,
   User as FirebaseUser,
 } from 'firebase/auth';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
-import { auth, db, googleProvider, testConnection } from '../lib/firebase';
+import {
+  doc,
+  DocumentData,
+  DocumentReference,
+  DocumentSnapshot,
+  getDoc,
+  getDocFromCache,
+  setDoc,
+} from 'firebase/firestore';
+import {
+  auth,
+  db,
+  ensureFirestoreNetwork,
+  googleProvider,
+  isFirestoreOfflineError,
+} from '../lib/firebase';
 import { CanonicalRole, Role, User } from '../types';
 import { formatUnauthorizedDomainMessage } from '../utils/appGuards';
 import {
@@ -111,6 +125,33 @@ async function checkHasAdminDoc(uid: string): Promise<boolean> {
   }
 }
 
+async function getUserDocWithRecovery(
+  userRef: DocumentReference<DocumentData>
+): Promise<DocumentSnapshot<DocumentData>> {
+  try {
+    return await getDoc(userRef);
+  } catch (err) {
+    if (!isFirestoreOfflineError(err)) {
+      throw err;
+    }
+
+    // Re-enable network transport (resets OnlineStateTracker if a stream stalled)
+    await ensureFirestoreNetwork();
+    try {
+      return await getDoc(userRef);
+    } catch (retryErr) {
+      if (isFirestoreOfflineError(retryErr)) {
+        try {
+          return await getDocFromCache(userRef);
+        } catch {
+          // Cache miss while offline — rethrow the underlying connectivity error
+        }
+      }
+      throw retryErr;
+    }
+  }
+}
+
 function resolveUserProfile(
   snapId: string,
   data: User,
@@ -162,13 +203,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshCurrentUser = async () => {
     if (!firebaseUser) return;
     try {
-      const [tokenClaims, hasAdminDoc] = await Promise.all([
+      const userRef = doc(db, 'users', firebaseUser.uid);
+      const [tokenClaims, hasAdminDoc, snap] = await Promise.all([
         readUserClaims(firebaseUser),
         checkHasAdminDoc(firebaseUser.uid),
+        getUserDocWithRecovery(userRef),
       ]);
       setClaims(tokenClaims);
-      const userRef = doc(db, 'users', firebaseUser.uid);
-      const snap = await getDoc(userRef);
       if (snap.exists()) {
         const data = snap.data() as User;
         const normalized = resolveUserProfile(
@@ -196,15 +237,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setFirebaseUser(fUser);
       if (fUser) {
         try {
-          await testConnection();
-          const [tokenClaims, hasAdminDoc] = await Promise.all([
+          const userRef = doc(db, 'users', fUser.uid);
+          const [tokenClaims, hasAdminDoc, snap] = await Promise.all([
             readUserClaims(fUser),
             checkHasAdminDoc(fUser.uid),
+            getUserDocWithRecovery(userRef),
           ]);
           if (active) setClaims(tokenClaims);
 
-          const userRef = doc(db, 'users', fUser.uid);
-          const snap = await getDoc(userRef);
           const isPrimarySuperAdmin = fUser.email?.toLowerCase() === PRIMARY_SUPER_ADMIN_EMAIL;
 
           if (snap.exists()) {
@@ -288,18 +328,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         } catch (err) {
           console.error('Failed to load user profile from Firestore:', err);
           const errMessage = err instanceof Error ? err.message : String(err);
-          const errCode = (err as { code?: string })?.code;
-          const isFirestoreOfflineOrDisabled =
-            errCode === 'unavailable' ||
-            errMessage.includes('the client is offline') ||
-            errMessage.includes('Cloud Firestore API has not been used');
+          const isFirestoreOffline = isFirestoreOfflineError(err);
+          const isDeviceOffline =
+            typeof navigator !== 'undefined' && navigator.onLine === false;
 
           if (active) {
-            setAuthError(
-              isFirestoreOfflineOrDisabled
-                ? 'خدمة Cloud Firestore غير مفعّلة بعد في مشروع lumere-erb. يرجى فتح Firebase Console ← Firestore Database ← Create database ثم إعادة المحاولة.'
-                : 'تم تسجيل الدخول إلى Google، لكن تعذر تحميل ملفك من Firestore. تحقق من تفعيل Firestore ونشر Firestore Rules في مشروع lumere-erb.'
-            );
+            let errorMessage =
+              'تم تسجيل الدخول إلى Google، لكن تعذر تحميل ملفك من Firestore. تحقق من الصلاحيات ثم أعد المحاولة.';
+            if (isDeviceOffline) {
+              errorMessage =
+                'أنت غير متصل بالإنترنت حالياً. يرجى التحقق من اتصال الشبكة ثم إعادة المحاولة.';
+            } else if (errMessage.includes('Cloud Firestore API has not been used')) {
+              errorMessage =
+                'خدمة Cloud Firestore غير مفعّلة بعد في مشروع lumere-erb. يرجى فتح Firebase Console ← Firestore Database ← Create database ثم إعادة المحاولة.';
+            } else if (isFirestoreOffline) {
+              errorMessage =
+                'تعذر الوصول إلى خادم Firestore حالياً. تحقق من استقرار الإنترنت أو عطّل مانع الإعلانات/VPN ثم أعد المحاولة.';
+            }
+
+            setAuthError(errorMessage);
             setCurrentUser(null);
             setIsProfileIncomplete(false);
           }

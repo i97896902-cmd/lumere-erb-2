@@ -164,3 +164,27 @@ test('formatUnauthorizedDomainMessage includes active hostname when available', 
   const withoutHost = formatUnauthorizedDomainMessage('');
   assert.ok(withoutHost.includes('Authorized domains'));
 });
+
+test('isFirestoreOfflineError detects offline, unavailable, and backend timeout errors', async () => {
+  const { isFirestoreOfflineError } = await import('../../src/utils/appGuards');
+  assert.equal(
+    isFirestoreOfflineError(new Error('Failed to get document because the client is offline.')),
+    true
+  );
+  assert.equal(
+    isFirestoreOfflineError(
+      new Error("Could not reach Cloud Firestore backend. Backend didn't respond within 10 seconds.")
+    ),
+    true
+  );
+  assert.equal(
+    isFirestoreOfflineError(Object.assign(new Error('Service unavailable'), { code: 'unavailable' })),
+    true
+  );
+  assert.equal(
+    isFirestoreOfflineError(
+      Object.assign(new Error('Missing or insufficient permissions.'), { code: 'permission-denied' })
+    ),
+    false
+  );
+});

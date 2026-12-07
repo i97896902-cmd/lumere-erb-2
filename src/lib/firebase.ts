@@ -4,13 +4,20 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  enableNetwork,
   doc,
   getDocFromServer,
   Firestore,
+  FirestoreSettings,
 } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
 import { getFunctions } from 'firebase/functions';
 import appletFirebaseConfig from '../../firebase-applet-config.json';
+import { isFirestoreOfflineError } from '../utils/appGuards';
+
+export { isFirestoreOfflineError };
 
 // Firebase Web configuration for project "lumere-erb" from firebase-applet-config.json.
 // Environment variables (VITE_FIREBASE_*) can override these values per deployment.
@@ -36,10 +43,31 @@ const firestoreDatabaseId =
 export const app = initializeApp(firebaseConfig);
 
 function createFirestoreClient(): Firestore {
+  const isBrowser = typeof window !== 'undefined';
+  // Force HTTP long-polling in browser environments so buffering proxies, preview
+  // iframes, and mobile carriers do not stall WebChannel streams for 10s.
+  const baseSettings: FirestoreSettings = isBrowser
+    ? { experimentalForceLongPolling: true }
+    : {};
+
+  if (isBrowser) {
+    try {
+      const persistentSettings: FirestoreSettings = {
+        ...baseSettings,
+        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+      };
+      return firestoreDatabaseId
+        ? initializeFirestore(app, persistentSettings, firestoreDatabaseId)
+        : initializeFirestore(app, persistentSettings);
+    } catch {
+      // Fall back to memory cache if IndexedDB / multi-tab locking is unavailable
+    }
+  }
+
   try {
     return firestoreDatabaseId
-      ? initializeFirestore(app, { experimentalAutoDetectLongPolling: true }, firestoreDatabaseId)
-      : initializeFirestore(app, { experimentalAutoDetectLongPolling: true });
+      ? initializeFirestore(app, baseSettings, firestoreDatabaseId)
+      : initializeFirestore(app, baseSettings);
   } catch {
     return firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
   }
@@ -122,20 +150,33 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Validate Firestore connectivity once authenticated
+export async function ensureFirestoreNetwork(): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Non-blocking: browser may still be offline
+  }
+}
+
+// Validate Firestore connectivity non-blockingly at startup
 export async function testConnection(): Promise<boolean> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
     return true;
   } catch (error) {
-    const msg = error instanceof Error ? error.message : String(error);
-    if (msg.includes('the client is offline') || msg.includes('unavailable')) {
+    if (isFirestoreOfflineError(error)) {
       console.warn(
-        `Firestore unreachable for project "${firebaseConfig.projectId}". Ensure Cloud Firestore API and the (default) database are created in Firebase Console.`
+        `Firestore unreachable for project "${firebaseConfig.projectId}" (db: ${
+          firestoreDatabaseId || '(default)'
+        }). Check network connectivity or Firebase configuration.`
       );
       return false;
     }
     // Permission-denied on test/connection confirms Firestore API is reachable and rules are active
     return true;
   }
+}
+
+if (typeof window !== 'undefined') {
+  void testConnection();
 }
