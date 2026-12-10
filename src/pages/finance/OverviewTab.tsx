@@ -1,11 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Wallet, TrendingDown, TrendingUp, Trash2 } from 'lucide-react';
+import {
+  Plus,
+  Wallet,
+  TrendingDown,
+  TrendingUp,
+  Trash2,
+  Edit2,
+  Eye,
+  CheckCircle2,
+  Building2,
+} from 'lucide-react';
 import type {
+  Company,
   DailyRevenue,
+  FinanceEntry,
   FinanceExpense,
   FinanceExpenseCategory,
-  FinanceSalary,
-  InvoiceRecord,
+  FinanceInvoice,
   OperatingExpense,
   User,
 } from '../../types';
@@ -14,268 +25,1021 @@ import { useCompany } from '../../context/CompanyContext';
 import { useToast } from '../../context/ToastContext';
 import { DataService } from '../../services/data/dataService';
 import { PARENT_COMPANY_ID } from '../../config/companies';
+import { Modal } from '../../components/ui/Modal';
+import { Button } from '../../components/ui/Button';
 import {
-  computeFinanceSummary,
   dayKeyOf,
   formatCount,
   formatEGP,
-  invoiceDeadline,
-  monthKeyOf,
+  resolveInvoiceEffectiveStatus,
+  roundCurrency,
+  UnifiedFinanceSummary,
 } from '../../utils/finance';
 
 interface OverviewTabProps {
-  salaries: FinanceSalary[];
+  selectedMonth: string;
+  revenues: DailyRevenue[];
+  operating: OperatingExpense[];
+  expenses: FinanceExpense[];
+  entries: FinanceEntry[];
+  invoices: FinanceInvoice[];
+  companies: Company[];
+  summary: UnifiedFinanceSummary;
   search: string;
   onFocusRevenue: (focus: () => void) => void;
+  onOpenInvoiceModal: (direction: 'issued' | 'received', invoice?: FinanceInvoice) => void;
+  onReviewEntry: (entry: FinanceEntry) => void;
 }
 
-export function OverviewTab({ salaries, search, onFocusRevenue }: OverviewTabProps) {
-  const { currentUser, firebaseUser } = useAuth();
-  const { activeCompanyId, defaultWriteCompanyId, isGroupView } = useCompany();
+export function OverviewTab({
+  selectedMonth,
+  revenues,
+  operating,
+  expenses,
+  entries,
+  invoices,
+  companies,
+  summary,
+  search,
+  onFocusRevenue,
+  onOpenInvoiceModal,
+  onReviewEntry,
+}: OverviewTabProps) {
+  const { currentUser } = useAuth();
+  const { activeCompanyId, defaultWriteCompanyId } = useCompany();
   const { showToast } = useToast();
   const revenueInputRef = useRef<HTMLInputElement>(null);
-  const [revenues, setRevenues] = useState<DailyRevenue[]>([]);
-  const [operating, setOperating] = useState<OperatingExpense[]>([]);
-  const [expenses, setExpenses] = useState<FinanceExpense[]>([]);
-  const [invoiceRecords, setInvoiceRecords] = useState<InvoiceRecord[]>([]);
+
+  const today = useMemo(() => new Date(), []);
+  const todayKey = dayKeyOf(today);
+  const writeCompanyId = activeCompanyId === PARENT_COMPANY_ID ? defaultWriteCompanyId : activeCompanyId;
+  const companyMap = useMemo(() => Object.fromEntries(companies.map(c => [c.id, c])), [companies]);
+
+  // Quick-add states
   const [revenueAmount, setRevenueAmount] = useState('');
+  const [revenueDate, setRevenueDate] = useState(todayKey);
+  const [revenueNote, setRevenueNote] = useState('');
+  const [isSavingRevenue, setIsSavingRevenue] = useState(false);
+
   const [expenseAmount, setExpenseAmount] = useState('');
   const [expenseCategory, setExpenseCategory] = useState<FinanceExpenseCategory>('صيانة');
+  const [expenseNote, setExpenseNote] = useState('');
+  const [isSavingExpense, setIsSavingExpense] = useState(false);
+
+  // Quick-add withdrawal states
+  const [withdrawalAmount, setWithdrawalAmount] = useState('');
+  const [withdrawalReason, setWithdrawalReason] = useState('');
+  const [withdrawalResponsible, setWithdrawalResponsible] = useState('');
+  const [withdrawalPaidNow, setWithdrawalPaidNow] = useState(true);
+  const [isSavingWithdrawal, setIsSavingWithdrawal] = useState(false);
+
+  // Operating fixed expense modal
+  const [isOpModalOpen, setIsOpModalOpen] = useState(false);
+  const [editingOp, setEditingOp] = useState<OperatingExpense | null>(null);
+  const [opLabel, setOpLabel] = useState('');
+  const [opAmount, setOpAmount] = useState('');
+  const [opActiveFrom, setOpActiveFrom] = useState(selectedMonth);
+  const [opActiveTo, setOpActiveTo] = useState('');
+
+  // Edit daily revenue modal
+  const [editingRevenue, setEditingRevenue] = useState<DailyRevenue | null>(null);
+  const [editRevAmount, setEditRevAmount] = useState('');
+  const [editRevDate, setEditRevDate] = useState('');
+  const [editRevNote, setEditRevNote] = useState('');
+
+  // Edit variable expense modal
+  const [editingExpense, setEditingExpense] = useState<FinanceExpense | null>(null);
+  const [editExpAmount, setEditExpAmount] = useState('');
+  const [editExpCategory, setEditExpCategory] = useState<FinanceExpenseCategory>('صيانة');
+  const [editExpNote, setEditExpNote] = useState('');
+
+  // Details review modal for revenue / expense
+  const [reviewItem, setReviewItem] = useState<
+    | { kind: 'revenue'; item: DailyRevenue }
+    | { kind: 'expense'; item: FinanceExpense }
+    | { kind: 'operating'; item: OperatingExpense }
+    | null
+  >(null);
+
   const [invoiceTab, setInvoiceTab] = useState<'issued' | 'received'>('issued');
-  const today = useMemo(() => new Date(), []);
-  const month = monthKeyOf(today);
-  const todayKey = dayKeyOf(today);
-  const preview = !firebaseUser;
-  const queryCompanyId = isGroupView ? null : activeCompanyId;
 
   useEffect(() => {
     onFocusRevenue(() => revenueInputRef.current?.focus());
   }, [onFocusRevenue]);
 
-  useEffect(() => {
-    if (!currentUser) return;
-    if (preview) {
-      const previewRevenues: DailyRevenue[] = Array.from({ length: 10 }, (_, index) => ({
-        id: `demo-rev-${index + 1}`,
-        companyId: defaultWriteCompanyId,
-        date: `${month}-${String(index + 1).padStart(2, '0')}`,
-        amount: [28000, 42000, 35000, 51000, 39000, 46000, 33000, 54000, 37000, 48000][index],
-        currency: 'EGP',
-        createdBy: currentUser.id,
-        createdAt: `${month}-${String(index + 1).padStart(2, '0')}T09:00:00.000Z`,
-        updatedAt: `${month}-${String(index + 1).padStart(2, '0')}T09:00:00.000Z`,
-      }));
-      setRevenues(previewRevenues);
-      setOperating([
-        { id: 'demo-op-1', companyId: defaultWriteCompanyId, label: 'إيجار المقر', amount: 22000, cadence: 'monthly', activeFrom: month, createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-op-2', companyId: defaultWriteCompanyId, label: 'كهرباء وإنترنت', amount: 16500, cadence: 'monthly', activeFrom: month, createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-      ]);
-      setExpenses([
-        { id: 'demo-exp-1', companyId: defaultWriteCompanyId, category: 'صيانة', amount: 4500, date: `${todayKey}T09:00:00.000Z`, createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-exp-2', companyId: defaultWriteCompanyId, category: 'نقل', amount: 1800, date: `${todayKey}T10:00:00.000Z`, createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-exp-3', companyId: defaultWriteCompanyId, category: 'مستلزمات', amount: 6000, date: `${todayKey}T11:00:00.000Z`, createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-      ]);
-      setInvoiceRecords([
-        { id: 'demo-i1', companyId: defaultWriteCompanyId, direction: 'issued', number: 'S-0142', partyId: 'demo-party-a', partyName: 'عميل أ', issueDate: `${month}-01`, dueDate: `${month}-10`, amount: 65000, currency: 'EGP', state: 'unpaid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-i2', companyId: defaultWriteCompanyId, direction: 'issued', number: 'S-0143', partyId: 'demo-party-b', partyName: 'عميل ب', issueDate: `${month}-02`, dueDate: `${month}-20`, amount: 42000, currency: 'EGP', state: 'paid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-i3', companyId: defaultWriteCompanyId, direction: 'issued', number: 'S-0144', partyId: 'demo-party-c', partyName: 'عميل ج', issueDate: `${month}-03`, dueDate: todayKey, amount: 28000, currency: 'EGP', state: 'unpaid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-i4', companyId: defaultWriteCompanyId, direction: 'issued', number: 'S-0145', partyId: 'demo-party-d', partyName: 'عميل د', issueDate: `${month}-04`, dueDate: `${month}-25`, amount: 35000, currency: 'EGP', state: 'unpaid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-i5', companyId: defaultWriteCompanyId, direction: 'issued', number: 'S-0146', partyId: 'demo-party-a', partyName: 'عميل أ', issueDate: `${month}-05`, dueDate: `${month}-28`, amount: 57000, currency: 'EGP', state: 'paid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-r1', companyId: defaultWriteCompanyId, direction: 'received', number: 'R-0087', partyId: 'demo-supplier-a', partyName: 'مورد أ', issueDate: `${month}-01`, dueDate: `${month}-08`, amount: 18000, currency: 'EGP', state: 'unpaid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-r2', companyId: defaultWriteCompanyId, direction: 'received', number: 'R-0088', partyId: 'demo-supplier-b', partyName: 'مورد ب', issueDate: `${month}-02`, dueDate: `${month}-18`, amount: 22000, currency: 'EGP', state: 'paid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-r3', companyId: defaultWriteCompanyId, direction: 'received', number: 'R-0089', partyId: 'demo-supplier-c', partyName: 'مورد ج', issueDate: `${month}-03`, dueDate: `${month}-22`, amount: 16000, currency: 'EGP', state: 'unpaid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-        { id: 'demo-r4', companyId: defaultWriteCompanyId, direction: 'received', number: 'R-0090', partyId: 'demo-supplier-a', partyName: 'مورد أ', issueDate: `${month}-04`, dueDate: `${month}-26`, amount: 31000, currency: 'EGP', state: 'paid', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString() },
-      ]);
-      return;
-    }
+  const projectedRevenue = summary.monthlyRevenue + (Number(revenueAmount) || 0);
+  const projectedNet = projectedRevenue - summary.totalDeductions;
 
-    const unsubs = [
-      DataService.subscribeDailyRevenues(setRevenues, queryCompanyId, month, currentUser),
-      DataService.subscribeOperatingExpenses(setOperating, queryCompanyId, currentUser),
-      DataService.subscribeFinanceExpenses(setExpenses, queryCompanyId, month, currentUser),
-      DataService.subscribeInvoiceRecords(setInvoiceRecords, queryCompanyId, currentUser),
-    ];
-    return () => unsubs.forEach(unsub => unsub());
-  }, [currentUser, preview, queryCompanyId, month, todayKey, defaultWriteCompanyId, onFocusRevenue]);
+  const monthRevenues = useMemo(
+    () =>
+      revenues
+        .filter(row => (row.date || '').slice(0, 7) === selectedMonth)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt.localeCompare(a.createdAt)),
+    [revenues, selectedMonth]
+  );
 
-  const summary = useMemo(() => computeFinanceSummary({
-    revenues,
-    salaries,
-    operating,
-    expenses,
-    month,
-  }), [revenues, salaries, operating, expenses, month]);
+  const todayMoves = useMemo(
+    () => monthRevenues.filter(row => (row.date || '').slice(0, 10) === todayKey),
+    [monthRevenues, todayKey]
+  );
 
-  const projectedRevenue = summary.revenue + (Number(revenueAmount) || 0);
-  const projectedNet = projectedRevenue - summary.deductions;
-  const todayRevenue = revenues
-    .filter(row => row.date === todayKey)
-    .reduce((sum, row) => sum + row.amount, 0);
-  const todayMoves = revenues.filter(row => row.date === todayKey);
-  const lastExpenses = [...expenses].sort((a, b) => b.date.localeCompare(a.date)).slice(0, 3);
+  const monthExpenses = useMemo(
+    () =>
+      expenses
+        .filter(row => (row.date || '').slice(0, 7) === selectedMonth)
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    [expenses, selectedMonth]
+  );
+
+  const activeOperating = useMemo(
+    () =>
+      operating.filter(
+        row => row.activeFrom <= selectedMonth && (!row.activeTo || row.activeTo >= selectedMonth)
+      ),
+    [operating, selectedMonth]
+  );
+
+  const monthWithdrawals = useMemo(
+    () =>
+      entries
+        .filter(
+          e =>
+            e.type === 'withdrawal' &&
+            e.status !== 'cancelled' &&
+            (e.date || '').slice(0, 7) === selectedMonth
+        )
+        .sort((a, b) => (b.date || '').localeCompare(a.date || '')),
+    [entries, selectedMonth]
+  );
 
   const saveRevenue = async () => {
     if (!currentUser) return;
     const amount = Number(revenueAmount);
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    if (preview) {
-      setRevenues(rows => [...rows, {
-        id: `demo-rev-${Date.now()}`, companyId: defaultWriteCompanyId, date: todayKey,
-        amount, currency: 'EGP', createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString(),
-      }]);
-    } else {
-      await DataService.createDailyRevenue({
-        companyId: activeCompanyId === PARENT_COMPANY_ID ? defaultWriteCompanyId : activeCompanyId,
-        date: todayKey,
-        amount,
-        currency: 'EGP',
-      }, currentUser);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل قيمة إيراد صحيحة أكبر من صفر', 'error');
+      return;
     }
-    setRevenueAmount('');
-    showToast('تم حفظ الإيراد اليومي', 'success');
+    setIsSavingRevenue(true);
+    try {
+      await DataService.createDailyRevenue(
+        {
+          companyId: writeCompanyId,
+          date: (revenueDate || todayKey).slice(0, 10),
+          amount,
+          currency: 'EGP',
+          note: revenueNote.trim() || undefined,
+        },
+        currentUser
+      );
+      setRevenueAmount('');
+      setRevenueNote('');
+      showToast('تم حفظ الإيراد اليومي وتحديث الإيراد الشهري', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ الإيراد', 'error');
+    } finally {
+      setIsSavingRevenue(false);
+    }
+  };
+
+  const handleSaveEditRevenue = async () => {
+    if (!currentUser || !editingRevenue) return;
+    const amount = Number(editRevAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل قيمة صحيحة أكبر من صفر', 'error');
+      return;
+    }
+    try {
+      await DataService.updateDailyRevenue(
+        editingRevenue.id,
+        {
+          amount,
+          date: editRevDate.slice(0, 10),
+          note: editRevNote.trim() || undefined,
+        },
+        currentUser
+      );
+      setEditingRevenue(null);
+      showToast('تم تعديل الإيراد اليومي بنجاح', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تعديل الإيراد', 'error');
+    }
+  };
+
+  const deleteRevenue = async (row: DailyRevenue) => {
+    if (!currentUser) return;
+    try {
+      await DataService.deleteDailyRevenue(row.id, currentUser);
+      showToast('تم حذف الإيراد اليومي', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حذف الإيراد', 'error');
+    }
   };
 
   const saveExpense = async () => {
     if (!currentUser) return;
     const amount = Number(expenseAmount);
-    if (!Number.isFinite(amount) || amount <= 0) return;
-    if (preview) {
-      setExpenses(rows => [{
-        id: `demo-exp-${Date.now()}`, companyId: defaultWriteCompanyId, category: expenseCategory,
-        amount, date: today.toISOString(), createdBy: currentUser.id, createdAt: today.toISOString(), updatedAt: today.toISOString(),
-      }, ...rows]);
-    } else {
-      await DataService.createFinanceExpense({
-        companyId: activeCompanyId === PARENT_COMPANY_ID ? defaultWriteCompanyId : activeCompanyId,
-        category: expenseCategory,
-        amount,
-        date: today.toISOString(),
-      }, currentUser);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل قيمة مصروف صحيحة أكبر من صفر', 'error');
+      return;
     }
-    setExpenseAmount('');
-    showToast('تم حفظ المصروف', 'success');
-  };
-
-  const deleteRevenue = async (row: DailyRevenue) => {
-    if (preview) setRevenues(rows => rows.filter(item => item.id !== row.id));
-    else await DataService.deleteDailyRevenue(row.id, currentUser as User);
-  };
-
-  const toggleInvoice = async (invoice: InvoiceRecord) => {
-    const next = invoice.state === 'paid' ? 'unpaid' : 'paid';
-    if (preview) {
-      setInvoiceRecords(rows => rows.map(row => row.id === invoice.id
-        ? { ...row, state: next, paidAt: next === 'paid' ? today.toISOString() : undefined, updatedAt: today.toISOString() }
-        : row));
-    } else {
-      await DataService.setInvoiceState(invoice.id, next, currentUser as User);
+    setIsSavingExpense(true);
+    try {
+      await DataService.createFinanceExpense(
+        {
+          companyId: writeCompanyId,
+          category: expenseCategory,
+          amount,
+          date: `${selectedMonth === todayKey.slice(0, 7) ? todayKey : `${selectedMonth}-01`}T12:00:00.000Z`,
+          note: expenseNote.trim() || undefined,
+        },
+        currentUser
+      );
+      setExpenseAmount('');
+      setExpenseNote('');
+      showToast('تم حفظ المصروف التشغيلي وخصمه من الإيرادات', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ المصروف', 'error');
+    } finally {
+      setIsSavingExpense(false);
     }
-    showToast(next === 'paid' ? 'تم تحديد الفاتورة كمسددة' : 'تمت إعادة الفاتورة إلى غير مسددة', 'info');
   };
 
-  const monthName = new Intl.DateTimeFormat('ar-EG-u-nu-latn', { month: 'long', year: 'numeric' }).format(today);
-  const filteredInvoices = invoiceRecords.filter(invoice =>
-    invoice.direction === invoiceTab &&
-    (!search.trim() || `${invoice.number} ${invoice.partyName}`.toLowerCase().includes(search.trim().toLowerCase()))
+  const handleSaveEditExpense = async () => {
+    if (!currentUser || !editingExpense) return;
+    const amount = Number(editExpAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل قيمة صحيحة أكبر من صفر', 'error');
+      return;
+    }
+    try {
+      await DataService.updateFinanceExpense(
+        editingExpense.id,
+        {
+          amount,
+          category: editExpCategory,
+          note: editExpNote.trim() || undefined,
+        },
+        currentUser
+      );
+      setEditingExpense(null);
+      showToast('تم تحديث المصروف التشغيلي', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تحديث المصروف', 'error');
+    }
+  };
+
+  const deleteExpense = async (row: FinanceExpense) => {
+    if (!currentUser) return;
+    try {
+      await DataService.deleteFinanceExpense(row.id, currentUser);
+      showToast('تم حذف المصروف', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حذف المصروف', 'error');
+    }
+  };
+
+  const saveWithdrawal = async () => {
+    if (!currentUser) return;
+    const amount = Number(withdrawalAmount);
+    if (!Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل قيمة مسحوبات صحيحة أكبر من صفر', 'error');
+      return;
+    }
+    if (!withdrawalReason.trim()) {
+      showToast('أدخل سبب المسحوبات', 'error');
+      return;
+    }
+    setIsSavingWithdrawal(true);
+    try {
+      const responsible = withdrawalResponsible.trim() || currentUser.displayName || 'غير محدد';
+      await DataService.createFinanceEntry(
+        {
+          companyId: writeCompanyId,
+          type: 'withdrawal',
+          category: responsible,
+          title: withdrawalReason.trim(),
+          amount,
+          currency: 'EGP',
+          date: selectedMonth === todayKey.slice(0, 7) ? todayKey : `${selectedMonth}-01`,
+          status: withdrawalPaidNow ? 'paid' : 'pending',
+          paymentMethod: 'نقدي',
+          notes: `المسؤول: ${responsible}`,
+        },
+        currentUser
+      );
+      setWithdrawalAmount('');
+      setWithdrawalReason('');
+      setWithdrawalResponsible('');
+      showToast(
+        withdrawalPaidNow
+          ? 'تم تسجيل المسحوب وصرفه وخصمه من الرصيد'
+          : 'تم تسجيل المسحوب كمعلق (لن يُخصم حتى تنفيذ الصرف الفعلي)',
+        'success'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تسجيل المسحوبات', 'error');
+    } finally {
+      setIsSavingWithdrawal(false);
+    }
+  };
+
+  const executeWithdrawalDisbursement = async (entry: FinanceEntry) => {
+    if (!currentUser) return;
+    try {
+      await DataService.updateFinanceEntry(
+        entry.id,
+        { status: 'paid' },
+        currentUser
+      );
+      showToast('تم تنفيذ صرف المسحوب وخصمه من الرصيد الفعلي', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تنفيذ الصرف', 'error');
+    }
+  };
+
+  const openOpModal = (item?: OperatingExpense) => {
+    if (item) {
+      setEditingOp(item);
+      setOpLabel(item.label);
+      setOpAmount(String(item.amount));
+      setOpActiveFrom(item.activeFrom);
+      setOpActiveTo(item.activeTo || '');
+    } else {
+      setEditingOp(null);
+      setOpLabel('');
+      setOpAmount('');
+      setOpActiveFrom(selectedMonth);
+      setOpActiveTo('');
+    }
+    setIsOpModalOpen(true);
+  };
+
+  const saveOperatingExpense = async () => {
+    if (!currentUser) return;
+    const amount = Number(opAmount);
+    if (!opLabel.trim() || !Number.isFinite(amount) || amount <= 0) {
+      showToast('أدخل اسم المصروف الثابت وقيمة أكبر من صفر', 'error');
+      return;
+    }
+    try {
+      if (editingOp) {
+        await DataService.updateOperatingExpense(
+          editingOp.id,
+          {
+            label: opLabel.trim(),
+            amount: roundCurrency(amount),
+            activeFrom: opActiveFrom,
+            activeTo: opActiveTo.trim() || undefined,
+          },
+          currentUser
+        );
+        showToast('تم تحديث المصروف التشغيلي الثابت', 'success');
+      } else {
+        await DataService.createOperatingExpense(
+          {
+            companyId: writeCompanyId,
+            label: opLabel.trim(),
+            amount: roundCurrency(amount),
+            cadence: 'monthly',
+            activeFrom: opActiveFrom,
+            activeTo: opActiveTo.trim() || undefined,
+          },
+          currentUser
+        );
+        showToast('تمت إضافة المصروف التشغيلي الثابت', 'success');
+      }
+      setIsOpModalOpen(false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ المصروف الثابت', 'error');
+    }
+  };
+
+  const deleteOperatingExpense = async (item: OperatingExpense) => {
+    if (!currentUser) return;
+    try {
+      await DataService.deleteOperatingExpense(item.id, currentUser);
+      showToast('تم حذف المصروف التشغيلي الثابت', 'info');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حذف المصروف الثابت', 'error');
+    }
+  };
+
+  const toggleInvoicePaid = async (invoice: FinanceInvoice) => {
+    if (!currentUser) return;
+    const effective = resolveInvoiceEffectiveStatus(invoice, todayKey);
+    const nextPaid = effective !== 'paid';
+    try {
+      await DataService.updateFinanceInvoice(
+        invoice.id,
+        {
+          status: nextPaid ? 'paid' : 'sent',
+          amountPaid: nextPaid ? invoice.total : 0,
+        },
+        currentUser,
+        { syncFinanceEntry: false }
+      );
+      showToast(
+        nextPaid ? 'تم تحديد الفاتورة كمسددة' : 'تمت إعادة الفاتورة إلى غير مسددة',
+        'info'
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تحديث حالة الفاتورة', 'error');
+    }
+  };
+
+  const monthDate = useMemo(() => {
+    const [y, m] = selectedMonth.split('-').map(Number);
+    return new Date(y || today.getFullYear(), (m || today.getMonth() + 1) - 1, 1);
+  }, [selectedMonth, today]);
+
+  const monthName = new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+    month: 'long',
+    year: 'numeric',
+  }).format(monthDate);
+
+  const issuedInvoices = useMemo(
+    () => invoices.filter(inv => (inv.direction || 'issued') === 'issued' && inv.status !== 'cancelled'),
+    [invoices]
   );
-  const issued = invoiceRecords.filter(invoice => invoice.direction === 'issued');
-  const received = invoiceRecords.filter(invoice => invoice.direction === 'received');
-  const paidCount = invoiceRecords.filter(invoice => invoice.state === 'paid').length;
-  const unpaid = invoiceRecords.filter(invoice => invoice.state === 'unpaid');
-  const overdueCount = unpaid.filter(invoice => invoiceDeadline(invoice, today).overdue).length;
+  const receivedInvoices = useMemo(
+    () => invoices.filter(inv => inv.direction === 'received' && inv.status !== 'cancelled'),
+    [invoices]
+  );
+
+  const filteredInvoices = useMemo(() => {
+    const list = invoiceTab === 'issued' ? issuedInvoices : receivedInvoices;
+    const q = search.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(inv =>
+      `${inv.invoiceNumber} ${inv.clientName} ${inv.notes || ''} ${companyMap[inv.companyId]?.name || ''}`
+        .toLowerCase()
+        .includes(q)
+    );
+  }, [invoiceTab, issuedInvoices, receivedInvoices, search, companyMap]);
+
   const movementCount = formatCount(todayMoves.length, 'حركة واحدة', 'حركتان', 'حركات', 'حركة');
-  const expenseCount = formatCount(expenses.length, 'مصروف واحد', 'مصروفان', 'مصروفات', 'مصروف');
+  const expenseCount = formatCount(monthExpenses.length, 'مصروف واحد', 'مصروفان', 'مصروفات', 'مصروف');
 
   return (
     <div className="space-y-5">
-      {preview && (
-        <div className="space-y-1">
-          <span className="inline-flex rounded-full bg-green-tint px-3 py-1 text-[11px] font-semibold text-green-ink">معاينة · بيانات تجريبية</span>
-          <p className="text-xs text-ink-3">الأرقام والأسماء وأرقام الفواتير هنا تجريبية</p>
-        </div>
-      )}
-
+      {/* Top 3 Core Summary Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <StatCard label="الإيراد الشهري" value={formatEGP(summary.revenue)} tint="green" icon={<TrendingUp className="w-4 h-4" />} chip="صورة الشهر" caption="يُبنى تلقائيًا من الإيراد اليومي" />
-        <StatCard label="إجمالي الاستقطاعات" value={formatEGP(summary.deductions)} tint="red" icon={<TrendingDown className="w-4 h-4" />} caption="رواتب + مصاريف تشغيل + مصروفات" />
-        <div className="rounded-2xl border border-green-line bg-white p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]" aria-live="polite">
-          <div className="flex items-center justify-between"><span className="text-xs text-ink-3">الصافي</span><span className="w-10 h-10 rounded-xl bg-blue-tint text-blue flex items-center justify-center"><Wallet className="w-4 h-4" /></span></div>
-          <p className={`mt-3 text-2xl font-bold tabular-nums ${summary.net < 0 ? 'text-red' : 'text-ink'}`}>{formatEGP(summary.net)}</p>
-          <p className="text-[11px] text-ink-4 mt-1">{formatEGP(summary.revenue)} − {formatEGP(summary.deductions)}</p>
-          <p className="text-[11px] text-ink-4 mt-1">{summary.net < 0 ? 'الصافي بالسالب' : 'يتغيّر مع كل إدخال أو خصم'}</p>
+        <StatCard
+          label="الإيراد الشهري"
+          value={formatEGP(summary.monthlyRevenue)}
+          tint="green"
+          icon={<TrendingUp className="w-4 h-4" />}
+          chip="صورة الشهر"
+          caption="يُحسب تلقائياً من الإيراد اليومي"
+        />
+        <StatCard
+          label="إجمالي الاستقطاعات الفعلية"
+          value={formatEGP(summary.totalDeductions)}
+          tint="red"
+          icon={<TrendingDown className="w-4 h-4" />}
+          caption="رواتب مصروفة + مصاريف تشغيلية + مسحوبات مصروفة"
+        />
+        <div
+          className="rounded-2xl border border-green-line bg-white p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]"
+          aria-live="polite"
+        >
+          <div className="flex items-center justify-between">
+            <span className="text-xs text-ink-3">الصافي الفعلي للرصيد</span>
+            <span className="w-10 h-10 rounded-xl bg-blue-tint text-blue flex items-center justify-center">
+              <Wallet className="w-4 h-4" />
+            </span>
+          </div>
+          <p
+            className={`mt-3 text-2xl font-bold tabular-nums ${
+              summary.realizedNetBalance < 0 ? 'text-red' : 'text-ink'
+            }`}
+          >
+            {formatEGP(summary.realizedNetBalance)}
+          </p>
+          <p className="text-[11px] text-ink-4 mt-1 tabular-nums">
+            {formatEGP(summary.monthlyRevenue)} − {formatEGP(summary.totalDeductions)}
+          </p>
+          <p className="text-[11px] text-ink-4 mt-1 tabular-nums">
+            مستحقات معلقة: {formatEGP(summary.totalPendingObligations)} · متوقع: {formatEGP(summary.projectedNetBalance)}
+          </p>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(320px,.85fr)] gap-4">
+      {/* Main 2-column grid: Revenues | Deductions (Salaries + Operating + Withdrawals) */}
+      <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,.85fr)] gap-4">
+        {/* Revenues Card */}
         <section className="rounded-2xl border border-line bg-white p-5">
-          <div className="flex items-center justify-between"><h3 className="text-[15px] font-bold text-ink">الإيراد</h3><span className="text-xs text-ink-4">{monthName}</span></div>
+          <div className="flex items-center justify-between">
+            <h3 className="text-[15px] font-bold text-ink">الإيراد</h3>
+            <span className="text-xs text-ink-4">{monthName}</span>
+          </div>
           <div className="mt-4 flex items-end gap-5">
-            <div><p className="text-[11px] text-ink-3">اليوم</p><p className="text-2xl font-bold text-green-700 tabular-nums">{formatEGP(todayRevenue)}</p></div>
-            <div className="border-r border-line pr-5"><p className="text-[11px] text-ink-3">الشهر</p><p className="text-lg font-bold text-ink tabular-nums">{formatEGP(summary.revenue)}</p></div>
+            <div>
+              <p className="text-[11px] text-ink-3">اليوم</p>
+              <p className="text-2xl font-bold text-green-700 tabular-nums">
+                {formatEGP(summary.dailyRevenueToday)}
+              </p>
+            </div>
+            <div className="border-r border-line pr-5">
+              <p className="text-[11px] text-ink-3">الشهر</p>
+              <p className="text-lg font-bold text-ink tabular-nums">
+                {formatEGP(summary.monthlyRevenue)}
+              </p>
+            </div>
           </div>
-          <div className="mt-5 flex items-end gap-2">
-            <label className="flex-1 text-xs text-ink-3">
-              إيراد جديد
-              <input ref={revenueInputRef} aria-label="إيراد جديد" value={revenueAmount} onChange={e => setRevenueAmount(e.target.value)} type="number" min="0" className="mt-1 h-10 w-full rounded-full bg-field px-4 text-[15px] font-semibold text-ink outline-none focus:border-green-line focus:bg-white" />
+
+          <div className="mt-5 grid grid-cols-1 sm:grid-cols-[1fr_130px_1fr_auto] gap-2 items-end">
+            <label className="text-xs text-ink-3">
+              إيراد جديد (EGP)
+              <input
+                ref={revenueInputRef}
+                aria-label="إيراد جديد"
+                value={revenueAmount}
+                onChange={e => setRevenueAmount(e.target.value)}
+                type="number"
+                min="0"
+                placeholder="0"
+                className="mt-1 h-10 w-full rounded-full bg-field px-4 text-[15px] font-semibold text-ink outline-none focus:border-green-line focus:bg-white"
+              />
             </label>
-            <button type="button" onClick={saveRevenue} className="h-10 rounded-full bg-green px-4 text-xs font-semibold text-white hover:bg-green-600">حفظ</button>
+            <label className="text-xs text-ink-3">
+              التاريخ
+              <input
+                aria-label="تاريخ الإيراد"
+                value={revenueDate}
+                onChange={e => setRevenueDate(e.target.value)}
+                type="date"
+                className="mt-1 h-10 w-full rounded-full bg-field px-3 text-xs text-ink outline-none focus:bg-white"
+              />
+            </label>
+            <label className="text-xs text-ink-3">
+              بيان / ملاحظة
+              <input
+                aria-label="ملاحظة الإيراد"
+                value={revenueNote}
+                onChange={e => setRevenueNote(e.target.value)}
+                type="text"
+                placeholder="اختياري..."
+                className="mt-1 h-10 w-full rounded-full bg-field px-4 text-xs text-ink outline-none focus:bg-white"
+              />
+            </label>
+            <button
+              type="button"
+              disabled={isSavingRevenue}
+              onClick={saveRevenue}
+              className="h-10 rounded-full bg-green px-4 text-xs font-semibold text-white hover:bg-green-600 disabled:opacity-50 cursor-pointer"
+            >
+              حفظ
+            </button>
           </div>
-          <p className="mt-2 text-[11px] text-green-700">بعد الحفظ · الإيراد الشهري {formatEGP(projectedRevenue)} · الصافي {formatEGP(projectedNet)}</p>
+          <p className="mt-2 text-[11px] text-green-700 tabular-nums">
+            بعد الحفظ · الإيراد الشهري {formatEGP(projectedRevenue)} · الصافي {formatEGP(projectedNet)}
+          </p>
+
           <div className="mt-4 border-t border-line pt-3">
-            <div className="mb-2 flex justify-between"><span className="text-xs font-bold text-ink">حركات اليوم</span><span dir="rtl" className="text-xs text-ink-3 whitespace-nowrap">{movementCount}</span></div>
-            {todayMoves.length === 0 ? <p className="text-xs text-ink-4">لا توجد حركات مسجّلة اليوم بعد.</p> : todayMoves.map(row => (
-              <div key={row.id} className="flex items-center justify-between border-b border-line py-2 text-xs">
-                <span className="text-ink-3">{new Date(row.createdAt).toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' })}</span>
-                <span className="font-bold text-green-700 tabular-nums">{formatEGP(row.amount)}</span>
-                <button type="button" aria-label="حذف الإيراد" onClick={() => deleteRevenue(row)} className="w-9 h-9 rounded-full border border-line-2 text-red"><Trash2 className="w-3.5 h-3.5 mx-auto" /></button>
+            <div className="mb-2 flex justify-between">
+              <span className="text-xs font-bold text-ink">سجل الإيرادات ({monthRevenues.length})</span>
+              <span dir="rtl" className="text-xs text-ink-3 whitespace-nowrap">
+                اليوم: {movementCount}
+              </span>
+            </div>
+            {monthRevenues.length === 0 ? (
+              <p className="text-xs text-ink-4 py-2">لا توجد إيرادات مسجّلة في هذا الشهر بعد.</p>
+            ) : (
+              <div className="max-h-60 overflow-y-auto divide-y divide-line">
+                {monthRevenues.slice(0, 10).map(row => (
+                  <div key={row.id} className="flex items-center justify-between py-2 text-xs gap-2">
+                    <div className="min-w-0">
+                      <span className="text-ink-2 font-medium tabular-nums">{row.date}</span>
+                      {row.note && (
+                        <span className="mr-2 text-ink-4 truncate">· {row.note}</span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-bold text-green-700 tabular-nums ml-2">
+                        {formatEGP(row.amount)}
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="مراجعة تفاصيل الإيراد"
+                        onClick={() => setReviewItem({ kind: 'revenue', item: row })}
+                        className="w-7 h-7 rounded-full border border-line text-ink-3 hover:text-ink flex items-center justify-center cursor-pointer"
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="تعديل الإيراد"
+                        onClick={() => {
+                          setEditingRevenue(row);
+                          setEditRevAmount(String(row.amount));
+                          setEditRevDate(row.date);
+                          setEditRevNote(row.note || '');
+                        }}
+                        className="w-7 h-7 rounded-full border border-line text-ink-3 hover:text-ink flex items-center justify-center cursor-pointer"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="حذف الإيراد"
+                        onClick={() => deleteRevenue(row)}
+                        className="w-7 h-7 rounded-full border border-line-2 text-red hover:bg-red-tint flex items-center justify-center cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Deductions Card: Salaries + Operating Expenses + Withdrawals */}
+        <section className="rounded-2xl border border-line bg-white p-5 space-y-3">
+          <h3 className="text-[15px] font-bold text-ink">الاستقطاعات</h3>
+
+          {/* 1. Monthly Salaries */}
+          <DeductionRow
+            label="الرواتب الشهرية"
+            tag="تلقائي"
+            amount={formatEGP(summary.paidSalaries)}
+            caption={
+              summary.pendingSalaries > 0
+                ? `تم صرف ${formatEGP(summary.paidSalaries)} · متبقي معلق ${formatEGP(summary.pendingSalaries)}`
+                : summary.paidSalaries > 0
+                ? 'تم الصرف · الشهر الحالي'
+                : 'لم تُسجَّل رواتب هذا الشهر بعد'
+            }
+          />
+
+          {/* 2. Fixed Operating Expenses */}
+          <div className="border-b border-line pb-2">
+            <div className="flex items-center justify-between py-2">
+              <div>
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-bold text-ink">مصاريف التشغيل الثابتة</span>
+                  <span className="rounded-full bg-field-2 px-2 py-0.5 text-[10px] text-ink-3">
+                    شهري
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => openOpModal()}
+                    className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                  >
+                    + إضافة
+                  </button>
+                </div>
+                <p className="text-[11px] text-ink-4">
+                  {activeOperating.length} بنود نشطة في {selectedMonth}
+                </p>
+              </div>
+              <span className="text-sm font-bold text-red tabular-nums">
+                {formatEGP(summary.fixedOperating)}
+              </span>
+            </div>
+            {activeOperating.length > 0 && (
+              <div className="space-y-1 mt-1">
+                {activeOperating.map(op => (
+                  <div key={op.id} className="flex items-center justify-between text-[11px] text-ink-2 py-1">
+                    <span>{op.label}</span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="font-semibold tabular-nums">{formatEGP(op.amount)}</span>
+                      <button
+                        type="button"
+                        onClick={() => openOpModal(op)}
+                        className="text-ink-3 hover:text-ink cursor-pointer"
+                        title="تعديل"
+                      >
+                        <Edit2 className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => deleteOperatingExpense(op)}
+                        className="text-red cursor-pointer"
+                        title="حذف"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* 3. Variable Operating Expenses */}
+          <div className="pt-1">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-ink">المصاريف التشغيلية المباشرة</span>
+              <span dir="rtl" className="text-[11px] text-ink-3 whitespace-nowrap">
+                {expenseCount}
+              </span>
+            </div>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <input
+                aria-label="مبلغ المصروف"
+                value={expenseAmount}
+                onChange={e => setExpenseAmount(e.target.value)}
+                type="number"
+                placeholder="المبلغ"
+                className="h-9 min-w-24 flex-1 rounded-full bg-field px-3 text-xs font-semibold outline-none"
+              />
+              <select
+                aria-label="تصنيف المصروف"
+                value={expenseCategory}
+                onChange={e => setExpenseCategory(e.target.value as FinanceExpenseCategory)}
+                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
+              >
+                {(['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى'] as FinanceExpenseCategory[]).map(
+                  category => (
+                    <option key={category} value={category}>
+                      {category}
+                    </option>
+                  )
+                )}
+              </select>
+              <input
+                aria-label="تفاصيل المصروف"
+                value={expenseNote}
+                onChange={e => setExpenseNote(e.target.value)}
+                type="text"
+                placeholder="تفاصيل..."
+                className="h-9 min-w-28 flex-1 rounded-full bg-field px-3 text-xs outline-none"
+              />
+              <button
+                type="button"
+                disabled={isSavingExpense}
+                onClick={saveExpense}
+                className="h-9 rounded-full bg-green px-3 text-xs font-semibold text-white hover:bg-green-600 cursor-pointer"
+              >
+                <Plus className="inline w-3.5 h-3.5 ml-1" />
+                حفظ
+              </button>
+            </div>
+            {monthExpenses.slice(0, 4).map(row => (
+              <div
+                key={row.id}
+                className="flex items-center justify-between border-b border-line py-2 text-xs gap-2"
+              >
+                <div className="min-w-0">
+                  <span className="font-semibold text-ink">{row.category}</span>
+                  {row.note && <span className="mr-1.5 text-ink-4 truncate">· {row.note}</span>}
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span className="font-bold text-red tabular-nums ml-1">{formatEGP(row.amount)}</span>
+                  <button
+                    type="button"
+                    onClick={() => setReviewItem({ kind: 'expense', item: row })}
+                    className="text-ink-3 hover:text-ink cursor-pointer"
+                    title="مراجعة التفاصيل"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingExpense(row);
+                      setEditExpAmount(String(row.amount));
+                      setEditExpCategory(row.category);
+                      setEditExpNote(row.note || '');
+                    }}
+                    className="text-ink-3 hover:text-ink cursor-pointer"
+                    title="تعديل"
+                  >
+                    <Edit2 className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => deleteExpense(row)}
+                    className="text-red cursor-pointer"
+                    title="حذف"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
-        </section>
 
-        <section className="rounded-2xl border border-line bg-white p-5">
-          <h3 className="text-[15px] font-bold text-ink">الاستقطاعات</h3>
-          <DeductionRow label="الرواتب" tag="تلقائي" amount={formatEGP(summary.salaries)} caption={summary.salaries ? 'تم الخصم · الشهر الحالي' : 'لم تُسجَّل رواتب هذا الشهر بعد'} />
-          <DeductionRow label="مصاريف التشغيل" tag="تلقائي" amount={formatEGP(summary.operating)} caption="ثابتة شهريًا" />
-          <div className="mt-3 border-t border-line pt-3">
-            <div className="flex items-center justify-between"><span className="text-xs font-bold text-ink">المصروفات اليدوية</span><span dir="rtl" className="text-[11px] text-ink-3 whitespace-nowrap">{expenseCount}</span></div>
-            <div className="mt-2 flex gap-2">
-              <input aria-label="مبلغ المصروف" value={expenseAmount} onChange={e => setExpenseAmount(e.target.value)} type="number" className="h-10 min-w-0 flex-1 rounded-full bg-field px-4 text-[15px] font-semibold" />
-              <select aria-label="تصنيف المصروف" value={expenseCategory} onChange={e => setExpenseCategory(e.target.value as FinanceExpenseCategory)} className="h-10 rounded-full bg-field px-3 text-xs">
-                {(['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى'] as FinanceExpenseCategory[]).map(category => <option key={category}>{category}</option>)}
-              </select>
-              <button type="button" onClick={saveExpense} className="h-10 rounded-full bg-green px-3 text-xs font-semibold text-white"><Plus className="inline w-3.5 h-3.5 ml-1" />حفظ المصروف</button>
+          {/* 4. Withdrawals (Deducted only on actual disbursement) */}
+          <div className="border-t border-line pt-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-ink">المسحوبات</span>
+              <span className="text-[11px] text-ink-3 tabular-nums">
+                مخصوم: {formatEGP(summary.paidWithdrawals)} · معلق: {formatEGP(summary.pendingWithdrawals)}
+              </span>
             </div>
-            {lastExpenses.map(row => (
-              <div key={row.id} className="flex items-center justify-between border-b border-line py-2 text-xs"><span>{row.category}</span><span className="font-bold text-red tabular-nums">{formatEGP(row.amount)}</span></div>
+            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <input
+                aria-label="قيمة المسحوب"
+                value={withdrawalAmount}
+                onChange={e => setWithdrawalAmount(e.target.value)}
+                type="number"
+                placeholder="القيمة"
+                className="h-9 rounded-full bg-field px-3 text-xs font-semibold outline-none"
+              />
+              <input
+                aria-label="سبب المسحوب"
+                value={withdrawalReason}
+                onChange={e => setWithdrawalReason(e.target.value)}
+                type="text"
+                placeholder="السبب"
+                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
+              />
+              <input
+                aria-label="المسؤول عن المسحوب"
+                value={withdrawalResponsible}
+                onChange={e => setWithdrawalResponsible(e.target.value)}
+                type="text"
+                placeholder="المسؤول"
+                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
+              />
+              <button
+                type="button"
+                disabled={isSavingWithdrawal}
+                onClick={saveWithdrawal}
+                className="h-9 rounded-full bg-ink px-3 text-xs font-semibold text-white hover:bg-neutral-800 cursor-pointer"
+              >
+                تسجيل مسحوب
+              </button>
+            </div>
+            <label className="mt-2 inline-flex items-center gap-2 text-[11px] text-ink-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={withdrawalPaidNow}
+                onChange={e => setWithdrawalPaidNow(e.target.checked)}
+                className="rounded border-line-2 text-green-600"
+              />
+              <span>تم تنفيذ الصرف الفعلي (يُخصم فوراً من الرصيد)</span>
+            </label>
+            {monthWithdrawals.slice(0, 3).map(w => (
+              <div key={w.id} className="flex items-center justify-between border-b border-line py-2 text-xs gap-2">
+                <div className="min-w-0">
+                  <span className="font-semibold text-ink">{w.title}</span>
+                  <span className="mr-1.5 text-[11px] text-ink-3">({w.category})</span>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className={`font-bold tabular-nums ${
+                      w.status === 'paid' ? 'text-purple' : 'text-amber'
+                    }`}
+                  >
+                    {formatEGP(w.amount)}
+                  </span>
+                  {w.status !== 'paid' && (
+                    <button
+                      type="button"
+                      onClick={() => executeWithdrawalDisbursement(w)}
+                      className="rounded-full bg-green-tint px-2 py-0.5 text-[10px] font-bold text-green-ink border border-green-line cursor-pointer"
+                      title="تنفيذ الصرف الفعلي"
+                    >
+                      تنفيذ الصرف
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => onReviewEntry(w)}
+                    className="text-ink-3 hover:text-ink cursor-pointer"
+                    title="تفاصيل"
+                  >
+                    <Eye className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
-          <div className="mt-3 flex items-center justify-between border-t border-line pt-3"><span className="text-xs font-bold text-ink">إجمالي المستقطع</span><span className="text-base font-bold text-red tabular-nums">{formatEGP(summary.deductions)}</span></div>
+
+          <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
+            <span className="text-xs font-bold text-ink">إجمالي المستقطع الفعلي</span>
+            <span className="text-base font-bold text-red tabular-nums">
+              {formatEGP(summary.totalDeductions)}
+            </span>
+          </div>
         </section>
       </div>
 
+      {/* Invoices Section (Issued vs Received) */}
       <section className="rounded-2xl border border-line bg-white p-5">
-        <h3 className="text-[15px] font-bold text-ink">الفواتير</h3>
-        <div role="tablist" className="mt-3 w-fit rounded-full border border-line bg-page-2 p-1">
-          <button role="tab" aria-selected={invoiceTab === 'issued'} onClick={() => setInvoiceTab('issued')} className={`rounded-full px-4 py-2 text-xs ${invoiceTab === 'issued' ? 'bg-ink text-white' : 'text-ink-2'}`}>صادر ({issued.length})</button>
-          <button role="tab" aria-selected={invoiceTab === 'received'} onClick={() => setInvoiceTab('received')} className={`rounded-full px-4 py-2 text-xs ${invoiceTab === 'received' ? 'bg-ink text-white' : 'text-ink-2'}`}> وارد ({received.length})</button>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 className="text-[15px] font-bold text-ink">الفواتير</h3>
+            <p className="text-[11px] text-ink-4 mt-0.5 tabular-nums">
+              صادرة غير مسددة (مستحق لنا): {formatEGP(summary.issuedUnpaid)} · واردة غير مسددة (مستحق علينا): {formatEGP(summary.receivedUnpaid)}
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div role="tablist" className="w-fit rounded-full border border-line bg-page-2 p-1">
+              <button
+                role="tab"
+                aria-selected={invoiceTab === 'issued'}
+                onClick={() => setInvoiceTab('issued')}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold cursor-pointer ${
+                  invoiceTab === 'issued' ? 'bg-ink text-white' : 'text-ink-2'
+                }`}
+              >
+                فواتير صادرة ({issuedInvoices.length})
+              </button>
+              <button
+                role="tab"
+                aria-selected={invoiceTab === 'received'}
+                onClick={() => setInvoiceTab('received')}
+                className={`rounded-full px-4 py-1.5 text-xs font-semibold cursor-pointer ${
+                  invoiceTab === 'received' ? 'bg-ink text-white' : 'text-ink-2'
+                }`}
+              >
+                فواتير واردة ({receivedInvoices.length})
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => onOpenInvoiceModal(invoiceTab)}
+              className="h-9 rounded-full bg-green px-3.5 text-xs font-semibold text-white hover:bg-green-600 cursor-pointer"
+            >
+              <Plus className="inline w-3.5 h-3.5 ml-1" />
+              إضافة فاتورة {invoiceTab === 'issued' ? 'صادرة' : 'واردة'}
+            </button>
+          </div>
         </div>
-        {filteredInvoices.length === 0 ? <EmptyMessage /> : (
-          <div className="mt-4 overflow-hidden">
+
+        {filteredInvoices.length === 0 ? (
+          <EmptyMessage />
+        ) : (
+          <div className="mt-4 overflow-x-auto">
             <table className="w-full caption-bottom">
-              <caption className="sr-only">جدول فواتير {invoiceTab === 'issued' ? 'صادر' : 'وارد'}</caption>
-              <thead><tr className="border-b border-line text-[11px] text-ink-3"><th className="py-3 text-right">الفاتورة</th><th>الجهة</th><th>التاريخ</th><th>القيمة</th><th>الحالة</th><th>الموعد النهائي</th></tr></thead>
+              <caption className="sr-only">
+                جدول فواتير {invoiceTab === 'issued' ? 'صادرة' : 'واردة'}
+              </caption>
+              <thead>
+                <tr className="border-b border-line text-[11px] text-ink-3 text-right">
+                  <th className="py-3 px-2">رقم الفاتورة</th>
+                  <th className="py-3 px-2">الشركة المرتبطة</th>
+                  <th className="py-3 px-2">الوصف</th>
+                  <th className="py-3 px-2">التاريخ</th>
+                  <th className="py-3 px-2">القيمة</th>
+                  <th className="py-3 px-2">حالة السداد</th>
+                  <th className="py-3 px-2">إجراء</th>
+                </tr>
+              </thead>
               <tbody>
                 {filteredInvoices.map(invoice => {
-                  const deadline = invoiceDeadline(invoice, today);
+                  const effective = resolveInvoiceEffectiveStatus(invoice, todayKey);
+                  const isPaid = effective === 'paid';
+                  const isOverdue = effective === 'overdue';
+                  const desc = invoice.notes || invoice.items?.[0]?.description || '—';
                   return (
-                    <tr key={invoice.id} className={`border-b border-line text-xs ${deadline.overdue ? 'bg-red-tint/40' : 'hover:bg-page-2'}`}>
-                      <td data-label="الفاتورة" className="py-3 font-mono text-ink-2">{invoice.number}</td>
-                      <td data-label="الجهة">{invoice.partyName}</td>
-                      <td data-label="التاريخ">{invoice.issueDate}</td>
-                      <td data-label="القيمة" className="font-bold tabular-nums">{formatEGP(invoice.amount)}</td>
-                      <td data-label="الحالة"><button aria-pressed={invoice.state === 'paid'} onClick={() => toggleInvoice(invoice)} className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold ${invoice.state === 'paid' ? 'border-green-line bg-green-tint text-green-ink' : 'border-amber-line bg-amber-tint text-amber'}`}><span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-current" />{invoice.state === 'paid' ? 'مسدد' : 'غير مسدد'}</button></td>
-                      <td data-label="الموعد النهائي" className={deadline.overdue ? 'text-red' : 'text-ink-3'}>{invoice.state === 'paid' ? '—' : `${invoice.dueDate} · ${deadline.label}`}</td>
+                    <tr
+                      key={invoice.id}
+                      className={`border-b border-line text-xs ${
+                        isOverdue ? 'bg-red-tint/40' : 'hover:bg-page-2'
+                      }`}
+                    >
+                      <td className="py-3 px-2 font-mono font-semibold text-ink-2">
+                        {invoice.invoiceNumber}
+                      </td>
+                      <td className="py-3 px-2">
+                        <div className="font-semibold text-ink">{invoice.clientName}</div>
+                        <div className="text-[10px] text-ink-4 flex items-center gap-1">
+                          <Building2 className="w-3 h-3" />
+                          {companyMap[invoice.companyId]?.name || invoice.companyId}
+                        </div>
+                      </td>
+                      <td className="py-3 px-2 text-ink-2 max-w-[200px] truncate">{desc}</td>
+                      <td className="py-3 px-2 tabular-nums text-ink-3">
+                        <div>{invoice.issueDate}</div>
+                        {!isPaid && (
+                          <div className={`text-[10px] ${isOverdue ? 'text-red font-bold' : ''}`}>
+                            استحقاق: {invoice.dueDate}
+                          </div>
+                        )}
+                      </td>
+                      <td className="py-3 px-2 font-bold tabular-nums">{formatEGP(invoice.total)}</td>
+                      <td className="py-3 px-2">
+                        <button
+                          type="button"
+                          aria-pressed={isPaid}
+                          onClick={() => toggleInvoicePaid(invoice)}
+                          className={`rounded-full border px-2.5 py-0.5 text-[10.5px] font-semibold cursor-pointer ${
+                            isPaid
+                              ? 'border-green-line bg-green-tint text-green-ink'
+                              : 'border-amber-line bg-amber-tint text-amber'
+                          }`}
+                        >
+                          <span className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-current" />
+                          {isPaid ? 'مسددة' : 'غير مسددة'}
+                        </button>
+                      </td>
+                      <td className="py-3 px-2">
+                        <button
+                          type="button"
+                          onClick={() => onOpenInvoiceModal(invoice.direction || 'issued', invoice)}
+                          className="text-ink-3 hover:text-ink cursor-pointer"
+                          title="تعديل / مراجعة"
+                        >
+                          <Edit2 className="w-3.5 h-3.5" />
+                        </button>
+                      </td>
                     </tr>
                   );
                 })}
@@ -284,32 +1048,325 @@ export function OverviewTab({ salaries, search, onFocusRevenue }: OverviewTabPro
           </div>
         )}
       </section>
-      <p className="text-[11px] text-ink-4">{monthName} · تحديث لحظي</p>
+
+      <p className="text-[11px] text-ink-4">{monthName} · مرتبط بقاعدة البيانات الفعلية · تحديث لحظي</p>
+
+      {/* Edit Daily Revenue Modal */}
+      <Modal
+        isOpen={!!editingRevenue}
+        onClose={() => setEditingRevenue(null)}
+        title="تعديل الإيراد اليومي"
+        maxWidth="sm"
+      >
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-ink-2">
+            القيمة (EGP)
+            <input
+              type="number"
+              min="0"
+              value={editRevAmount}
+              onChange={e => setEditRevAmount(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-sm font-bold"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-ink-2">
+            التاريخ
+            <input
+              type="date"
+              value={editRevDate}
+              onChange={e => setEditRevDate(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-ink-2">
+            ملاحظات
+            <input
+              type="text"
+              value={editRevNote}
+              onChange={e => setEditRevNote(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" variant="outline" onClick={() => setEditingRevenue(null)}>
+              إلغاء
+            </Button>
+            <Button size="sm" variant="primary" onClick={handleSaveEditRevenue}>
+              حفظ التعديل
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Edit Variable Expense Modal */}
+      <Modal
+        isOpen={!!editingExpense}
+        onClose={() => setEditingExpense(null)}
+        title="تعديل المصروف التشغيلي"
+        maxWidth="sm"
+      >
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-ink-2">
+            القيمة (EGP)
+            <input
+              type="number"
+              min="0"
+              value={editExpAmount}
+              onChange={e => setEditExpAmount(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-sm font-bold"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-ink-2">
+            التصنيف
+            <select
+              value={editExpCategory}
+              onChange={e => setEditExpCategory(e.target.value as FinanceExpenseCategory)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+            >
+              {(['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى'] as FinanceExpenseCategory[]).map(cat => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block text-xs font-semibold text-ink-2">
+            التفاصيل
+            <input
+              type="text"
+              value={editExpNote}
+              onChange={e => setEditExpNote(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+            />
+          </label>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" variant="outline" onClick={() => setEditingExpense(null)}>
+              إلغاء
+            </Button>
+            <Button size="sm" variant="primary" onClick={handleSaveEditExpense}>
+              حفظ التعديل
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Fixed Operating Expense Modal */}
+      <Modal
+        isOpen={isOpModalOpen}
+        onClose={() => setIsOpModalOpen(false)}
+        title={editingOp ? 'تعديل مصروف تشغيلي ثابت' : 'إضافة مصروف تشغيلي ثابت'}
+        maxWidth="sm"
+      >
+        <div className="space-y-3">
+          <label className="block text-xs font-semibold text-ink-2">
+            البند (مثل: إيجار المقر، كهرباء وإنترنت)
+            <input
+              type="text"
+              value={opLabel}
+              onChange={e => setOpLabel(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+            />
+          </label>
+          <label className="block text-xs font-semibold text-ink-2">
+            القيمة الشهرية (EGP)
+            <input
+              type="number"
+              min="0"
+              value={opAmount}
+              onChange={e => setOpAmount(e.target.value)}
+              className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-sm font-bold"
+            />
+          </label>
+          <div className="grid grid-cols-2 gap-2">
+            <label className="block text-xs font-semibold text-ink-2">
+              من شهر
+              <input
+                type="month"
+                value={opActiveFrom}
+                onChange={e => setOpActiveFrom(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+              />
+            </label>
+            <label className="block text-xs font-semibold text-ink-2">
+              إلى شهر (اختياري)
+              <input
+                type="month"
+                value={opActiveTo}
+                onChange={e => setOpActiveTo(e.target.value)}
+                className="mt-1 w-full rounded-xl border border-line-2 px-3 py-2 text-xs"
+              />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-2">
+            <Button size="sm" variant="outline" onClick={() => setIsOpModalOpen(false)}>
+              إلغاء
+            </Button>
+            <Button size="sm" variant="primary" onClick={saveOperatingExpense}>
+              حفظ
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* Review Details Modal */}
+      <Modal
+        isOpen={!!reviewItem}
+        onClose={() => setReviewItem(null)}
+        title="مراجعة تفاصيل العملية"
+        maxWidth="sm"
+      >
+        {reviewItem && (
+          <div className="space-y-2.5 text-xs">
+            <div className="flex justify-between py-1.5 border-b border-line">
+              <span className="text-ink-3">النوع:</span>
+              <span className="font-bold text-ink">
+                {reviewItem.kind === 'revenue'
+                  ? 'إيراد يومي'
+                  : reviewItem.kind === 'expense'
+                  ? 'مصروف تشغيلي'
+                  : 'مصروف ثابت'}
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-line">
+              <span className="text-ink-3">الشركة:</span>
+              <span className="font-semibold text-ink">
+                {companyMap[reviewItem.item.companyId]?.name || reviewItem.item.companyId}
+              </span>
+            </div>
+            <div className="flex justify-between py-1.5 border-b border-line">
+              <span className="text-ink-3">القيمة:</span>
+              <span className="font-bold text-green-700 tabular-nums">
+                {formatEGP(reviewItem.item.amount)}
+              </span>
+            </div>
+            {reviewItem.kind === 'revenue' && (
+              <>
+                <div className="flex justify-between py-1.5 border-b border-line">
+                  <span className="text-ink-3">التاريخ:</span>
+                  <span className="tabular-nums">{reviewItem.item.date}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-line">
+                  <span className="text-ink-3">ملاحظات:</span>
+                  <span>{reviewItem.item.note || '—'}</span>
+                </div>
+              </>
+            )}
+            {reviewItem.kind === 'expense' && (
+              <>
+                <div className="flex justify-between py-1.5 border-b border-line">
+                  <span className="text-ink-3">التصنيف:</span>
+                  <span className="font-semibold">{reviewItem.item.category}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-line">
+                  <span className="text-ink-3">التاريخ:</span>
+                  <span className="tabular-nums">{(reviewItem.item.date || '').slice(0, 10)}</span>
+                </div>
+                <div className="flex justify-between py-1.5 border-b border-line">
+                  <span className="text-ink-3">التفاصيل:</span>
+                  <span>{reviewItem.item.note || '—'}</span>
+                </div>
+              </>
+            )}
+            <div className="flex justify-between py-1.5">
+              <span className="text-ink-3">تاريخ الإنشاء:</span>
+              <span className="tabular-nums">
+                {new Date(reviewItem.item.createdAt).toLocaleString('ar-EG-u-nu-latn')}
+              </span>
+            </div>
+            <div className="flex justify-end pt-2">
+              <Button size="sm" variant="outline" onClick={() => setReviewItem(null)}>
+                إغلاق
+              </Button>
+            </div>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }
 
-function StatCard({ label, value, tint, icon, caption, chip }: { label: string; value: string; tint: 'green' | 'red' | 'blue' | 'amber' | 'purple'; icon: React.ReactNode; caption: string; chip?: string }) {
-  const tintClass = tint === 'green' ? 'bg-green-tint text-green-700' : tint === 'red' ? 'bg-red-tint text-red' : tint === 'blue' ? 'bg-blue-tint text-blue' : tint === 'amber' ? 'bg-amber-tint text-amber' : 'bg-purple-tint text-purple';
-  const valueClass = tint === 'green' ? 'text-green-700' : tint === 'red' ? 'text-red' : 'text-ink';
+function StatCard({
+  label,
+  value,
+  tint,
+  icon,
+  caption,
+  chip,
+}: {
+  label: string;
+  value: string;
+  tint: 'green' | 'red' | 'blue' | 'amber' | 'purple';
+  icon: React.ReactNode;
+  caption: string;
+  chip?: string;
+}) {
+  const tintClass =
+    tint === 'green'
+      ? 'bg-green-tint text-green-700'
+      : tint === 'red'
+      ? 'bg-red-tint text-red'
+      : tint === 'blue'
+      ? 'bg-blue-tint text-blue'
+      : tint === 'amber'
+      ? 'bg-amber-tint text-amber'
+      : 'bg-purple-tint text-purple';
+  const valueClass =
+    tint === 'green' ? 'text-green-700' : tint === 'red' ? 'text-red' : 'text-ink';
   return (
-    <div className="rounded-2xl border border-line bg-white p-5">
-      <div className="flex items-center justify-between"><span className="text-xs text-ink-3">{label}</span>{chip ? <span className="rounded-full bg-green-tint px-2 py-1 text-[10px] text-green-ink">{chip}</span> : null}<span className={`w-10 h-10 rounded-xl flex items-center justify-center ${tintClass}`}>{icon}</span></div>
+    <div className="rounded-2xl border border-line bg-white p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]">
+      <div className="flex items-center justify-between">
+        <span className="text-xs text-ink-3">{label}</span>
+        <span className={`w-10 h-10 rounded-xl flex items-center justify-center ${tintClass}`}>
+          {icon}
+        </span>
+      </div>
       <p className={`mt-3 text-2xl font-bold tabular-nums ${valueClass}`}>{value}</p>
-      <p className="mt-1 text-[11px] text-ink-4">{caption}</p>
+      <div className="mt-1 flex items-center justify-between">
+        <p className="text-[11px] text-ink-4">{caption}</p>
+        {chip && (
+          <span className="rounded-full bg-green-tint px-2 py-0.5 text-[10px] font-semibold text-green-ink">
+            {chip}
+          </span>
+        )}
+      </div>
     </div>
   );
 }
 
-function DeductionRow({ label, tag, amount, caption }: { label: string; tag: string; amount: string; caption: string }) {
+function DeductionRow({
+  label,
+  tag,
+  amount,
+  caption,
+}: {
+  label: string;
+  tag?: string;
+  amount: string;
+  caption: string;
+}) {
   return (
-    <div className="mt-3 flex items-center justify-between border-b border-line py-3">
-      <div><div className="flex items-center gap-2"><span className="text-xs font-bold text-ink">{label}</span><span className="rounded-full bg-field px-2 py-0.5 text-[10px] text-ink-3">{tag}</span></div><p className="mt-1 text-[11px] text-ink-4">{caption}</p></div>
-      <span className="text-base font-bold text-red tabular-nums">{amount}</span>
+    <div className="flex items-center justify-between border-b border-line py-3">
+      <div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs font-bold text-ink">{label}</span>
+          {tag && (
+            <span className="rounded-full bg-field-2 px-2 py-0.5 text-[10px] text-ink-3">
+              {tag}
+            </span>
+          )}
+        </div>
+        <p className="text-[11px] text-ink-4">{caption}</p>
+      </div>
+      <span className="text-sm font-bold text-red tabular-nums">{amount}</span>
     </div>
   );
 }
 
 function EmptyMessage() {
-  return <p className="mt-4 rounded-xl border border-line bg-page-2 py-8 text-center text-xs text-ink-4">لا توجد فواتير مطابقة.</p>;
+  return (
+    <div className="py-10 text-center text-xs text-ink-4">
+      <CheckCircle2 className="w-6 h-6 mx-auto mb-2 text-ink-4" />
+      لا توجد فواتير مطابقة للبحث.
+    </div>
+  );
 }

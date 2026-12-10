@@ -656,11 +656,11 @@ service cloud.firestore {
           'id', 'companyId', 'invoiceNumber', 'clientId', 'clientName',
           'projectId', 'issueDate', 'dueDate', 'items', 'subtotal',
           'taxPercent', 'total', 'amountPaid', 'currency', 'status',
-          'notes', 'createdBy', 'createdAt', 'updatedAt'
+          'direction', 'notes', 'createdBy', 'createdAt', 'updatedAt'
         ])
         && isValidCompanyId(data.companyId)
         && data.invoiceNumber is string && data.invoiceNumber.size() >= 1 && data.invoiceNumber.size() <= 80
-        && isValidId(data.clientId)
+        && (data.clientId == '' || isValidId(data.clientId))
         && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 200
         && data.issueDate is string && data.issueDate.size() >= 1 && data.issueDate.size() <= 50
         && data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 50
@@ -671,6 +671,7 @@ service cloud.firestore {
         && data.amountPaid is number && data.amountPaid >= 0 && data.amountPaid <= 1000000000
         && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
         && data.status in ['draft', 'sent', 'partial', 'paid', 'overdue', 'cancelled']
+        && (!('direction' in data) || data.direction == null || data.direction in ['issued', 'received'])
         && isValidId(data.createdBy)
         && isOptionalString(data, 'id', 128)
         && isOptionalString(data, 'projectId', 128)
@@ -1330,7 +1331,7 @@ service cloud.firestore {
         && isValidFinanceInvoice(incoming())
         && request.resource.data.companyId != 'lumere-group'
         && request.resource.data.createdBy == request.auth.uid
-        && clientMatchesCompany(request.resource.data.clientId, request.resource.data.companyId)
+        && clientMatchesCompanyIfPresent(request.resource.data)
         && projectMatchesCompanyIfPresent(request.resource.data);
 
       allow update: if isVerifiedUser()
@@ -1341,7 +1342,7 @@ service cloud.firestore {
         && isImmutableField('createdBy')
         && request.resource.data.companyId == resource.data.companyId
         && request.resource.data.companyId != 'lumere-group'
-        && clientMatchesCompany(request.resource.data.clientId, request.resource.data.companyId)
+        && clientMatchesCompanyIfPresent(request.resource.data)
         && projectMatchesCompanyIfPresent(request.resource.data);
 
       allow delete: if isVerifiedUser() && isValidId(invoiceId) && isSuperAdmin();

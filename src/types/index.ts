@@ -520,9 +520,10 @@ export type FinanceInvoiceStatus =
 export interface FinanceInvoice {
   id: string;
   companyId: string;
+  direction?: InvoiceDirection; // 'issued' (صادرة - default) | 'received' (واردة)
   invoiceNumber: string; // unique per company, auto-suggest next number
-  clientId: string; // clients doc, same companyId
-  clientName: string;
+  clientId: string; // clients doc or external party id
+  clientName: string; // company / client / supplier name
   projectId?: string;
   issueDate: string;
   dueDate: string;

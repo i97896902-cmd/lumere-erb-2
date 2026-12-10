@@ -2365,8 +2365,9 @@ export const FirestoreDataService = {
     try {
       const payload = stripUndefined({
         companyId: targetCompanyId,
+        direction: invoiceData.direction || 'issued',
         invoiceNumber: invoiceData.invoiceNumber.trim(),
-        clientId: invoiceData.clientId,
+        clientId: invoiceData.clientId || '',
         clientName: invoiceData.clientName,
         projectId: invoiceData.projectId,
         issueDate: (invoiceData.issueDate || formatLocalDate(new Date())).slice(0, 10),
@@ -2387,18 +2388,19 @@ export const FirestoreDataService = {
       const docRef = await addDoc(collection(db, FINANCE_INVOICES_COLLECTION), payload);
 
       if (options?.syncFinanceEntry && amountPaid > 0 && nextStatus !== 'cancelled') {
+        const isReceived = payload.direction === 'received';
         await this._syncLinkedFinanceEntry(
           {
             sourceType: 'invoice',
             sourceId: docRef.id,
             companyId: targetCompanyId,
-            type: 'income',
-            category: 'عملاء',
-            title: `تحصيل فاتورة ${payload.invoiceNumber} — ${payload.clientName}`,
+            type: isReceived ? 'expense' : 'income',
+            category: isReceived ? 'فواتير واردة' : 'عملاء',
+            title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${payload.invoiceNumber} — ${payload.clientName}`,
             amount: amountPaid,
             currency: payload.currency,
             date: formatLocalDate(new Date()),
-            clientId: payload.clientId,
+            clientId: payload.clientId || undefined,
             projectId: payload.projectId,
             paymentMethod: 'تحويل بنكي',
             notes: payload.notes,
@@ -2481,18 +2483,19 @@ export const FirestoreDataService = {
 
       if (options?.syncFinanceEntry) {
         if (amountPaid > 0 && nextStatus !== 'cancelled') {
+          const isReceived = (partial.direction ?? existingData.direction) === 'received';
           await this._syncLinkedFinanceEntry(
             {
               sourceType: 'invoice',
               sourceId: invoiceId,
               companyId: targetCompanyId,
-              type: 'income',
-              category: 'عملاء',
-              title: `تحصيل فاتورة ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`,
+              type: isReceived ? 'expense' : 'income',
+              category: isReceived ? 'فواتير واردة' : 'عملاء',
+              title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`,
               amount: amountPaid,
               currency: partial.currency || existingData.currency || 'EGP',
               date: formatLocalDate(new Date()),
-              clientId: partial.clientId ?? existingData.clientId,
+              clientId: (partial.clientId ?? existingData.clientId) || undefined,
               projectId: partial.projectId ?? existingData.projectId,
               paymentMethod: 'تحويل بنكي',
               notes: partial.notes ?? existingData.notes,
@@ -2590,6 +2593,27 @@ export const FirestoreDataService = {
     };
     const refDoc = await addDoc(collection(db, FINANCE_DAILY_REVENUE_COLLECTION), row);
     return { id: refDoc.id, ...row };
+  },
+
+  async updateDailyRevenue(id: string, partial: Partial<Pick<DailyRevenue, 'amount' | 'date' | 'note'>>, actor: User): Promise<DailyRevenue> {
+    assertSuperAdminActor(actor);
+    const refDoc = doc(db, FINANCE_DAILY_REVENUE_COLLECTION, id);
+    const existing = await getDoc(refDoc);
+    if (!existing.exists()) throw new Error('الإيراد اليومي غير موجود.');
+    const existingData = existing.data() as Partial<DailyRevenue>;
+    const nextAmount = partial.amount !== undefined ? roundCurrency(Number(partial.amount)) : Number(existingData.amount || 0);
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
+    const updated = stripUndefined({
+      ...existingData,
+      ...partial,
+      amount: nextAmount,
+      currency: 'EGP',
+      date: (partial.date || existingData.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
+      companyId: existingData.companyId,
+      updatedAt: new Date().toISOString(),
+    });
+    await updateDoc(refDoc, updated);
+    return { id, ...updated } as DailyRevenue;
   },
 
   async deleteDailyRevenue(id: string, actor: User): Promise<void> {

@@ -1978,8 +1978,9 @@ export const LocalDataService = {
     const created: FinanceInvoice = stripUndefined({
       id: makeId('finv'),
       companyId: targetCompanyId,
+      direction: invoiceData.direction || 'issued',
       invoiceNumber: invoiceData.invoiceNumber.trim(),
-      clientId: invoiceData.clientId,
+      clientId: invoiceData.clientId || '',
       clientName: invoiceData.clientName,
       projectId: invoiceData.projectId,
       issueDate: (invoiceData.issueDate || formatLocalDate(new Date())).slice(0, 10),
@@ -2001,18 +2002,19 @@ export const LocalDataService = {
     persistState(['financeInvoices']);
 
     if (options?.syncFinanceEntry && amountPaid > 0 && nextStatus !== 'cancelled') {
+      const isReceived = created.direction === 'received';
       await this._syncLinkedFinanceEntry(
         {
           sourceType: 'invoice',
           sourceId: created.id,
           companyId: targetCompanyId,
-          type: 'income',
-          category: 'عملاء',
-          title: `تحصيل فاتورة ${created.invoiceNumber} — ${created.clientName}`,
+          type: isReceived ? 'expense' : 'income',
+          category: isReceived ? 'فواتير واردة' : 'عملاء',
+          title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${created.invoiceNumber} — ${created.clientName}`,
           amount: amountPaid,
           currency: created.currency,
           date: formatLocalDate(new Date()),
-          clientId: created.clientId,
+          clientId: created.clientId || undefined,
           projectId: created.projectId,
           paymentMethod: 'تحويل بنكي',
           notes: created.notes,
@@ -2082,18 +2084,19 @@ export const LocalDataService = {
 
     if (options?.syncFinanceEntry) {
       if (amountPaid > 0 && nextStatus !== 'cancelled') {
+        const isReceived = (partial.direction ?? existing?.direction) === 'received';
         await this._syncLinkedFinanceEntry(
           {
             sourceType: 'invoice',
             sourceId: invoiceId,
             companyId: targetCompanyId,
-            type: 'income',
-            category: 'عملاء',
-            title: `تحصيل فاتورة ${partial.invoiceNumber || existing?.invoiceNumber || ''} — ${partial.clientName || existing?.clientName || ''}`,
+            type: isReceived ? 'expense' : 'income',
+            category: isReceived ? 'فواتير واردة' : 'عملاء',
+            title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${partial.invoiceNumber || existing?.invoiceNumber || ''} — ${partial.clientName || existing?.clientName || ''}`,
             amount: amountPaid,
             currency: partial.currency || existing?.currency || 'EGP',
             date: formatLocalDate(new Date()),
-            clientId: partial.clientId ?? existing?.clientId,
+            clientId: (partial.clientId ?? existing?.clientId) || undefined,
             projectId: partial.projectId ?? existing?.projectId,
             paymentMethod: 'تحويل بنكي',
             notes: partial.notes ?? existing?.notes,
@@ -2195,6 +2198,39 @@ export const LocalDataService = {
       metadata: 'إيراد يومي مقيد للمدير الأعلى',
     });
     return row;
+  },
+
+  async updateDailyRevenue(id: string, partial: Partial<Pick<DailyRevenue, 'amount' | 'date' | 'note'>>, actor: User): Promise<DailyRevenue> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeDailyRevenues.find(row => row.id === id);
+    if (!existing) throw new Error('الإيراد اليومي غير موجود.');
+    const nextAmount = partial.amount !== undefined ? roundCurrency(Number(partial.amount)) : existing.amount;
+    if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
+    const now = new Date().toISOString();
+    const updated: DailyRevenue = {
+      ...existing,
+      ...partial,
+      amount: nextAmount,
+      currency: 'EGP',
+      date: (partial.date || existing.date).slice(0, 10),
+      companyId: existing.companyId,
+      updatedAt: now,
+    };
+    state.financeDailyRevenues = state.financeDailyRevenues.map(row => row.id === id ? updated : row);
+    persistState(['financeDailyRevenues']);
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing.companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Updated',
+      target: 'تحديث إيراد يومي',
+      targetId: id,
+      timestamp: now,
+      metadata: 'إيراد يومي مقيد للمدير الأعلى',
+    });
+    return updated;
   },
 
   async deleteDailyRevenue(id: string, actor: User, companyId?: string): Promise<void> {
