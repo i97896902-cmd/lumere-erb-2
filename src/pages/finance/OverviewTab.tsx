@@ -122,6 +122,7 @@ export function OverviewTab({
   >(null);
 
   const [invoiceTab, setInvoiceTab] = useState<'issued' | 'received'>('issued');
+  const [deductionTab, setDeductionTab] = useState<'expenses' | 'fixed' | 'withdrawals'>('expenses');
 
   useEffect(() => {
     onFocusRevenue(() => revenueInputRef.current?.focus());
@@ -482,140 +483,107 @@ export function OverviewTab({
 
   return (
     <div className="space-y-5">
-      {/* Top 3 Core Summary Cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        <StatCard
-          label="الإيراد الشهري"
-          value={formatEGP(summary.monthlyRevenue)}
-          tint="green"
-          icon={<TrendingUp className="w-4 h-4" />}
-          chip="صورة الشهر"
-          caption="يُحسب تلقائياً من الإيراد اليومي"
-        />
-        <StatCard
-          label="إجمالي الاستقطاعات الفعلية"
-          value={formatEGP(summary.totalDeductions)}
-          tint="red"
-          icon={<TrendingDown className="w-4 h-4" />}
-          caption="رواتب مصروفة + مصاريف تشغيلية + مسحوبات مصروفة"
-        />
-        <div
-          className="rounded-2xl border border-green-line bg-white p-5 shadow-[0_1px_2px_rgba(16,24,40,.04)]"
-          aria-live="polite"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-xs text-ink-3">الصافي الفعلي للرصيد</span>
-            <span className="w-10 h-10 rounded-xl bg-blue-tint text-blue flex items-center justify-center">
-              <Wallet className="w-4 h-4" />
-            </span>
-          </div>
-          <p
-            className={`mt-3 text-2xl font-bold tabular-nums ${
-              summary.realizedNetBalance < 0 ? 'text-red' : 'text-ink'
-            }`}
-          >
-            {formatEGP(summary.realizedNetBalance)}
-          </p>
-          <p className="text-[11px] text-ink-4 mt-1 tabular-nums">
-            {formatEGP(summary.monthlyRevenue)} − {formatEGP(summary.totalDeductions)}
-          </p>
-          <p className="text-[11px] text-ink-4 mt-1 tabular-nums">
-            مستحقات معلقة: {formatEGP(summary.totalPendingObligations)} · متوقع: {formatEGP(summary.projectedNetBalance)}
-          </p>
-        </div>
-      </div>
-
       {/* Main 2-column grid: Revenues | Deductions (Salaries + Operating + Withdrawals) */}
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(340px,.85fr)] gap-4">
         {/* Revenues Card */}
-        <section className="rounded-2xl border border-line bg-white p-5">
-          <div className="flex items-center justify-between">
-            <h3 className="text-[15px] font-bold text-ink">الإيراد</h3>
-            <span className="text-xs text-ink-4">{monthName}</span>
-          </div>
-          <div className="mt-4 flex items-end gap-5">
-            <div>
-              <p className="text-[11px] text-ink-3">اليوم</p>
-              <p className="text-2xl font-bold text-green-700 tabular-nums">
-                {formatEGP(summary.dailyRevenueToday)}
-              </p>
+        <section className="rounded-2xl border border-line bg-white p-5 flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-green-tint text-green-700 flex items-center justify-center">
+                  <TrendingUp className="w-4 h-4" />
+                </span>
+                <h3 className="text-[15px] font-bold text-ink">الإيرادات</h3>
+              </div>
+              <span className="rounded-full bg-page-2 border border-line px-3 py-1 text-[11px] font-medium text-ink-3">
+                {monthName}
+              </span>
             </div>
-            <div className="border-r border-line pr-5">
-              <p className="text-[11px] text-ink-3">الشهر</p>
-              <p className="text-lg font-bold text-ink tabular-nums">
-                {formatEGP(summary.monthlyRevenue)}
-              </p>
-            </div>
-          </div>
 
-          <div className="mt-5 grid grid-cols-1 sm:grid-cols-[1fr_130px_1fr_auto] gap-2 items-end">
-            <label className="text-xs text-ink-3">
-              إيراد جديد (EGP)
-              <input
-                ref={revenueInputRef}
-                aria-label="إيراد جديد"
-                value={revenueAmount}
-                onChange={e => setRevenueAmount(e.target.value)}
-                type="number"
-                min="0"
-                placeholder="0"
-                className="mt-1 h-10 w-full rounded-full bg-field px-4 text-[15px] font-semibold text-ink outline-none focus:border-green-line focus:bg-white"
-              />
-            </label>
-            <label className="text-xs text-ink-3">
-              التاريخ
-              <input
-                aria-label="تاريخ الإيراد"
-                value={revenueDate}
-                onChange={e => setRevenueDate(e.target.value)}
-                type="date"
-                className="mt-1 h-10 w-full rounded-full bg-field px-3 text-xs text-ink outline-none focus:bg-white"
-              />
-            </label>
-            <label className="text-xs text-ink-3">
-              بيان / ملاحظة
-              <input
-                aria-label="ملاحظة الإيراد"
-                value={revenueNote}
-                onChange={e => setRevenueNote(e.target.value)}
-                type="text"
-                placeholder="اختياري..."
-                className="mt-1 h-10 w-full rounded-full bg-field px-4 text-xs text-ink outline-none focus:bg-white"
-              />
-            </label>
-            <button
-              type="button"
-              disabled={isSavingRevenue}
-              onClick={saveRevenue}
-              className="h-10 rounded-full bg-green px-4 text-xs font-semibold text-white hover:bg-green-600 disabled:opacity-50 cursor-pointer"
-            >
-              حفظ
-            </button>
+            <div className="mt-4 flex items-end gap-6">
+              <div>
+                <p className="text-[11px] text-ink-3">إيراد اليوم</p>
+                <p className="text-2xl font-bold text-green-700 tabular-nums mt-0.5">
+                  {formatEGP(summary.dailyRevenueToday)}
+                </p>
+              </div>
+              <div className="border-r border-line pr-6">
+                <p className="text-[11px] text-ink-3">الإيراد الشهري (تلقائي)</p>
+                <p className="text-lg font-bold text-ink tabular-nums mt-0.5">
+                  {formatEGP(summary.monthlyRevenue)}
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-5 flex flex-wrap sm:flex-nowrap items-end gap-2">
+              <label className="flex-1 min-w-[120px] text-[11px] font-semibold text-ink-3">
+                قيمة الإيراد (EGP)
+                <input
+                  ref={revenueInputRef}
+                  aria-label="إيراد جديد"
+                  value={revenueAmount}
+                  onChange={e => setRevenueAmount(e.target.value)}
+                  type="number"
+                  min="0"
+                  placeholder="0"
+                  className="mt-1 h-10 w-full rounded-full bg-field px-4 text-sm font-bold text-ink outline-none focus:ring-2 focus:ring-green/20 focus:bg-white transition-all"
+                />
+              </label>
+              <label className="w-32 text-[11px] font-semibold text-ink-3">
+                التاريخ
+                <input
+                  aria-label="تاريخ الإيراد"
+                  value={revenueDate}
+                  onChange={e => setRevenueDate(e.target.value)}
+                  type="date"
+                  className="mt-1 h-10 w-full rounded-full bg-field px-3 text-xs text-ink outline-none focus:bg-white"
+                />
+              </label>
+              <label className="flex-1 min-w-[120px] text-[11px] font-semibold text-ink-3">
+                بيان / ملاحظة
+                <input
+                  aria-label="ملاحظة الإيراد"
+                  value={revenueNote}
+                  onChange={e => setRevenueNote(e.target.value)}
+                  type="text"
+                  placeholder="اختياري..."
+                  className="mt-1 h-10 w-full rounded-full bg-field px-4 text-xs text-ink outline-none focus:bg-white"
+                />
+              </label>
+              <button
+                type="button"
+                disabled={isSavingRevenue}
+                onClick={saveRevenue}
+                className="h-10 rounded-full bg-green px-5 text-xs font-semibold text-white hover:bg-green-600 disabled:opacity-50 cursor-pointer shrink-0 transition-colors"
+              >
+                + حفظ
+              </button>
+            </div>
+            <p className="mt-2 text-[11px] text-green-700 tabular-nums">
+              بعد الحفظ · الإيراد الشهري {formatEGP(projectedRevenue)} · الصافي {formatEGP(projectedNet)}
+            </p>
           </div>
-          <p className="mt-2 text-[11px] text-green-700 tabular-nums">
-            بعد الحفظ · الإيراد الشهري {formatEGP(projectedRevenue)} · الصافي {formatEGP(projectedNet)}
-          </p>
 
           <div className="mt-4 border-t border-line pt-3">
-            <div className="mb-2 flex justify-between">
-              <span className="text-xs font-bold text-ink">سجل الإيرادات ({monthRevenues.length})</span>
-              <span dir="rtl" className="text-xs text-ink-3 whitespace-nowrap">
+            <div className="mb-2 flex justify-between items-center">
+              <span className="text-xs font-bold text-ink">أحدث الإيرادات ({monthRevenues.length})</span>
+              <span dir="rtl" className="text-[11px] text-ink-3 whitespace-nowrap">
                 اليوم: {movementCount}
               </span>
             </div>
             {monthRevenues.length === 0 ? (
-              <p className="text-xs text-ink-4 py-2">لا توجد إيرادات مسجّلة في هذا الشهر بعد.</p>
+              <p className="text-xs text-ink-4 py-3 text-center">لا توجد إيرادات مسجّلة في هذا الشهر بعد.</p>
             ) : (
-              <div className="max-h-60 overflow-y-auto divide-y divide-line">
-                {monthRevenues.slice(0, 10).map(row => (
-                  <div key={row.id} className="flex items-center justify-between py-2 text-xs gap-2">
+              <div className="max-h-56 overflow-y-auto divide-y divide-line">
+                {monthRevenues.slice(0, 6).map(row => (
+                  <div key={row.id} className="group flex items-center justify-between py-2 text-xs gap-2 hover:bg-page-2/60 px-1.5 rounded-lg transition-colors">
                     <div className="min-w-0">
                       <span className="text-ink-2 font-medium tabular-nums">{row.date}</span>
                       {row.note && (
                         <span className="mr-2 text-ink-4 truncate">· {row.note}</span>
                       )}
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
+                    <div className="flex items-center gap-1 shrink-0">
                       <span className="font-bold text-green-700 tabular-nums ml-2">
                         {formatEGP(row.amount)}
                       </span>
@@ -623,7 +591,7 @@ export function OverviewTab({
                         type="button"
                         aria-label="مراجعة تفاصيل الإيراد"
                         onClick={() => setReviewItem({ kind: 'revenue', item: row })}
-                        className="w-7 h-7 rounded-full border border-line text-ink-3 hover:text-ink flex items-center justify-center cursor-pointer"
+                        className="w-7 h-7 rounded-full text-ink-3 hover:text-ink hover:bg-white flex items-center justify-center cursor-pointer"
                       >
                         <Eye className="w-3.5 h-3.5" />
                       </button>
@@ -636,7 +604,7 @@ export function OverviewTab({
                           setEditRevDate(row.date);
                           setEditRevNote(row.note || '');
                         }}
-                        className="w-7 h-7 rounded-full border border-line text-ink-3 hover:text-ink flex items-center justify-center cursor-pointer"
+                        className="w-7 h-7 rounded-full text-ink-3 hover:text-ink hover:bg-white flex items-center justify-center cursor-pointer"
                       >
                         <Edit2 className="w-3.5 h-3.5" />
                       </button>
@@ -644,7 +612,7 @@ export function OverviewTab({
                         type="button"
                         aria-label="حذف الإيراد"
                         onClick={() => deleteRevenue(row)}
-                        className="w-7 h-7 rounded-full border border-line-2 text-red hover:bg-red-tint flex items-center justify-center cursor-pointer"
+                        className="w-7 h-7 rounded-full text-red hover:bg-red-tint flex items-center justify-center cursor-pointer"
                       >
                         <Trash2 className="w-3.5 h-3.5" />
                       </button>
@@ -656,266 +624,276 @@ export function OverviewTab({
           </div>
         </section>
 
-        {/* Deductions Card: Salaries + Operating Expenses + Withdrawals */}
-        <section className="rounded-2xl border border-line bg-white p-5 space-y-3">
-          <h3 className="text-[15px] font-bold text-ink">الاستقطاعات</h3>
+        {/* Deductions Card: Compact Summary + Smooth Switcher */}
+        <section className="rounded-2xl border border-line bg-white p-5 flex flex-col justify-between">
+          <div className="space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <span className="w-8 h-8 rounded-xl bg-red-tint text-red flex items-center justify-center">
+                  <TrendingDown className="w-4 h-4" />
+                </span>
+                <h3 className="text-[15px] font-bold text-ink">الاستقطاعات والمصروفات</h3>
+              </div>
+              <span className="text-sm font-bold text-red tabular-nums">
+                {formatEGP(summary.totalDeductions)}
+              </span>
+            </div>
 
-          {/* 1. Monthly Salaries */}
-          <DeductionRow
-            label="الرواتب الشهرية"
-            tag="تلقائي"
-            amount={formatEGP(summary.paidSalaries)}
-            caption={
-              summary.pendingSalaries > 0
-                ? `تم صرف ${formatEGP(summary.paidSalaries)} · متبقي معلق ${formatEGP(summary.pendingSalaries)}`
-                : summary.paidSalaries > 0
-                ? 'تم الصرف · الشهر الحالي'
-                : 'لم تُسجَّل رواتب هذا الشهر بعد'
-            }
-          />
+            {/* Compact Overview Rows */}
+            <div className="grid grid-cols-3 gap-2 rounded-2xl bg-page-2 p-2.5 border border-line">
+              <div className="text-center">
+                <p className="text-[10px] text-ink-3">الرواتب المصروفة</p>
+                <p className="text-xs font-bold text-ink tabular-nums mt-0.5">{formatEGP(summary.paidSalaries)}</p>
+                {summary.pendingSalaries > 0 && (
+                  <p className="text-[9.5px] text-amber tabular-nums">معلق: {formatEGP(summary.pendingSalaries)}</p>
+                )}
+              </div>
+              <div className="text-center border-x border-line px-1">
+                <p className="text-[10px] text-ink-3">التشغيل والمصاريف</p>
+                <p className="text-xs font-bold text-ink tabular-nums mt-0.5">{formatEGP(summary.totalOperatingExpenses)}</p>
+              </div>
+              <div className="text-center">
+                <p className="text-[10px] text-ink-3">المسحوبات المصروفة</p>
+                <p className="text-xs font-bold text-purple tabular-nums mt-0.5">{formatEGP(summary.paidWithdrawals)}</p>
+                {summary.pendingWithdrawals > 0 && (
+                  <p className="text-[9.5px] text-amber tabular-nums">معلق: {formatEGP(summary.pendingWithdrawals)}</p>
+                )}
+              </div>
+            </div>
 
-          {/* 2. Fixed Operating Expenses */}
-          <div className="border-b border-line pb-2">
-            <div className="flex items-center justify-between py-2">
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-bold text-ink">مصاريف التشغيل الثابتة</span>
-                  <span className="rounded-full bg-field-2 px-2 py-0.5 text-[10px] text-ink-3">
-                    شهري
-                  </span>
+            {/* Smooth Segmented Control for Deductions */}
+            <div className="flex items-center gap-1 rounded-full bg-page-2 p-1 border border-line">
+              <button
+                type="button"
+                onClick={() => setDeductionTab('expenses')}
+                className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  deductionTab === 'expenses' ? 'bg-ink text-white' : 'text-ink-2 hover:text-ink'
+                }`}
+              >
+                مصاريف تشغيلية ({monthExpenses.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeductionTab('fixed')}
+                className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  deductionTab === 'fixed' ? 'bg-ink text-white' : 'text-ink-2 hover:text-ink'
+                }`}
+              >
+                ثابتة شهرية ({activeOperating.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setDeductionTab('withdrawals')}
+                className={`flex-1 rounded-full py-1.5 text-[11px] font-bold transition-colors cursor-pointer ${
+                  deductionTab === 'withdrawals' ? 'bg-ink text-white' : 'text-ink-2 hover:text-ink'
+                }`}
+              >
+                مسحوبات ({monthWithdrawals.length})
+              </button>
+            </div>
+
+            {/* Sub-tab 1: Variable Operating Expenses */}
+            {deductionTab === 'expenses' && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap gap-2">
+                  <input
+                    aria-label="مبلغ المصروف"
+                    value={expenseAmount}
+                    onChange={e => setExpenseAmount(e.target.value)}
+                    type="number"
+                    placeholder="المبلغ"
+                    className="h-9 min-w-20 flex-1 rounded-full bg-field px-3 text-xs font-semibold outline-none focus:bg-white"
+                  />
+                  <select
+                    aria-label="تصنيف المصروف"
+                    value={expenseCategory}
+                    onChange={e => setExpenseCategory(e.target.value as FinanceExpenseCategory)}
+                    className="h-9 rounded-full bg-field px-3 text-xs outline-none"
+                  >
+                    {(['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى'] as FinanceExpenseCategory[]).map(
+                      category => (
+                        <option key={category} value={category}>
+                          {category}
+                        </option>
+                      )
+                    )}
+                  </select>
+                  <input
+                    aria-label="تفاصيل المصروف"
+                    value={expenseNote}
+                    onChange={e => setExpenseNote(e.target.value)}
+                    type="text"
+                    placeholder="تفاصيل..."
+                    className="h-9 min-w-24 flex-1 rounded-full bg-field px-3 text-xs outline-none focus:bg-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingExpense}
+                    onClick={saveExpense}
+                    className="h-9 rounded-full bg-green px-3.5 text-xs font-semibold text-white hover:bg-green-600 cursor-pointer"
+                  >
+                    + حفظ
+                  </button>
+                </div>
+                {monthExpenses.length === 0 ? (
+                  <p className="text-xs text-ink-4 py-3 text-center">لا توجد مصاريف تشغيلية مسجلة هذا الشهر.</p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-line">
+                    {monthExpenses.slice(0, 6).map(row => (
+                      <div key={row.id} className="flex items-center justify-between py-2 text-xs gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-ink">{row.category}</span>
+                          {row.note && <span className="mr-1.5 text-ink-4 truncate">· {row.note}</span>}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className="font-bold text-red tabular-nums ml-1">{formatEGP(row.amount)}</span>
+                          <button type="button" onClick={() => setReviewItem({ kind: 'expense', item: row })} className="text-ink-3 hover:text-ink cursor-pointer" title="مراجعة">
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingExpense(row);
+                              setEditExpAmount(String(row.amount));
+                              setEditExpCategory(row.category);
+                              setEditExpNote(row.note || '');
+                            }}
+                            className="text-ink-3 hover:text-ink cursor-pointer"
+                            title="تعديل"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button type="button" onClick={() => deleteExpense(row)} className="text-red cursor-pointer" title="حذف">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Sub-tab 2: Fixed Monthly Operating Expenses */}
+            {deductionTab === 'fixed' && (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-ink-3">بنود شهرية ثابتة تُخصم تلقائياً</span>
                   <button
                     type="button"
                     onClick={() => openOpModal()}
-                    className="text-[11px] font-semibold text-green-700 hover:underline cursor-pointer"
+                    className="rounded-full bg-green-tint border border-green-line px-3 py-1 text-[11px] font-semibold text-green-ink hover:bg-green-tint-2 cursor-pointer"
                   >
-                    + إضافة
+                    + إضافة بند ثابت
                   </button>
                 </div>
-                <p className="text-[11px] text-ink-4">
-                  {activeOperating.length} بنود نشطة في {selectedMonth}
-                </p>
-              </div>
-              <span className="text-sm font-bold text-red tabular-nums">
-                {formatEGP(summary.fixedOperating)}
-              </span>
-            </div>
-            {activeOperating.length > 0 && (
-              <div className="space-y-1 mt-1">
-                {activeOperating.map(op => (
-                  <div key={op.id} className="flex items-center justify-between text-[11px] text-ink-2 py-1">
-                    <span>{op.label}</span>
-                    <div className="flex items-center gap-1.5">
-                      <span className="font-semibold tabular-nums">{formatEGP(op.amount)}</span>
-                      <button
-                        type="button"
-                        onClick={() => openOpModal(op)}
-                        className="text-ink-3 hover:text-ink cursor-pointer"
-                        title="تعديل"
-                      >
-                        <Edit2 className="w-3 h-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => deleteOperatingExpense(op)}
-                        className="text-red cursor-pointer"
-                        title="حذف"
-                      >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
-                    </div>
+                {activeOperating.length === 0 ? (
+                  <p className="text-xs text-ink-4 py-3 text-center">لا توجد مصاريف ثابتة نشطة في {selectedMonth}.</p>
+                ) : (
+                  <div className="max-h-44 overflow-y-auto divide-y divide-line">
+                    {activeOperating.map(op => (
+                      <div key={op.id} className="flex items-center justify-between text-xs py-2">
+                        <span className="font-semibold text-ink">{op.label}</span>
+                        <div className="flex items-center gap-2">
+                          <span className="font-bold text-red tabular-nums">{formatEGP(op.amount)}</span>
+                          <button type="button" onClick={() => openOpModal(op)} className="text-ink-3 hover:text-ink cursor-pointer" title="تعديل">
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button type="button" onClick={() => deleteOperatingExpense(op)} className="text-red cursor-pointer" title="حذف">
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                )}
+              </div>
+            )}
+
+            {/* Sub-tab 3: Withdrawals */}
+            {deductionTab === 'withdrawals' && (
+              <div className="space-y-2.5">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  <input
+                    aria-label="قيمة المسحوب"
+                    value={withdrawalAmount}
+                    onChange={e => setWithdrawalAmount(e.target.value)}
+                    type="number"
+                    placeholder="القيمة"
+                    className="h-9 rounded-full bg-field px-3 text-xs font-semibold outline-none focus:bg-white"
+                  />
+                  <input
+                    aria-label="سبب المسحوب"
+                    value={withdrawalReason}
+                    onChange={e => setWithdrawalReason(e.target.value)}
+                    type="text"
+                    placeholder="السبب"
+                    className="h-9 rounded-full bg-field px-3 text-xs outline-none focus:bg-white"
+                  />
+                  <input
+                    aria-label="المسؤول عن المسحوب"
+                    value={withdrawalResponsible}
+                    onChange={e => setWithdrawalResponsible(e.target.value)}
+                    type="text"
+                    placeholder="المسؤول"
+                    className="h-9 rounded-full bg-field px-3 text-xs outline-none focus:bg-white"
+                  />
+                  <button
+                    type="button"
+                    disabled={isSavingWithdrawal}
+                    onClick={saveWithdrawal}
+                    className="h-9 rounded-full bg-ink px-3 text-xs font-semibold text-white hover:bg-neutral-800 cursor-pointer"
+                  >
+                    + تسجيل
+                  </button>
+                </div>
+                <label className="inline-flex items-center gap-2 text-[11px] text-ink-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={withdrawalPaidNow}
+                    onChange={e => setWithdrawalPaidNow(e.target.checked)}
+                    className="rounded border-line-2 text-green-600"
+                  />
+                  <span>تم تنفيذ الصرف الفعلي (يُخصم فوراً من الرصيد)</span>
+                </label>
+                {monthWithdrawals.length === 0 ? (
+                  <p className="text-xs text-ink-4 py-2 text-center">لا توجد مسحوبات مسجلة هذا الشهر.</p>
+                ) : (
+                  <div className="max-h-36 overflow-y-auto divide-y divide-line">
+                    {monthWithdrawals.slice(0, 5).map(w => (
+                      <div key={w.id} className="flex items-center justify-between py-2 text-xs gap-2">
+                        <div className="min-w-0">
+                          <span className="font-semibold text-ink">{w.title}</span>
+                          <span className="mr-1.5 text-[11px] text-ink-3">({w.category})</span>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <span className={`font-bold tabular-nums ${w.status === 'paid' ? 'text-purple' : 'text-amber'}`}>
+                            {formatEGP(w.amount)}
+                          </span>
+                          {w.status !== 'paid' && (
+                            <button
+                              type="button"
+                              onClick={() => executeWithdrawalDisbursement(w)}
+                              className="rounded-full bg-green-tint px-2 py-0.5 text-[10px] font-bold text-green-ink border border-green-line cursor-pointer"
+                            >
+                              تنفيذ الصرف
+                            </button>
+                          )}
+                          <button type="button" onClick={() => onReviewEntry(w)} className="text-ink-3 hover:text-ink cursor-pointer" title="تفاصيل">
+                            <Eye className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
 
-          {/* 3. Variable Operating Expenses */}
-          <div className="pt-1">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-ink">المصاريف التشغيلية المباشرة</span>
-              <span dir="rtl" className="text-[11px] text-ink-3 whitespace-nowrap">
-                {expenseCount}
-              </span>
-            </div>
-            <div className="mt-2 flex flex-wrap gap-2">
-              <input
-                aria-label="مبلغ المصروف"
-                value={expenseAmount}
-                onChange={e => setExpenseAmount(e.target.value)}
-                type="number"
-                placeholder="المبلغ"
-                className="h-9 min-w-24 flex-1 rounded-full bg-field px-3 text-xs font-semibold outline-none"
-              />
-              <select
-                aria-label="تصنيف المصروف"
-                value={expenseCategory}
-                onChange={e => setExpenseCategory(e.target.value as FinanceExpenseCategory)}
-                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
-              >
-                {(['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى'] as FinanceExpenseCategory[]).map(
-                  category => (
-                    <option key={category} value={category}>
-                      {category}
-                    </option>
-                  )
-                )}
-              </select>
-              <input
-                aria-label="تفاصيل المصروف"
-                value={expenseNote}
-                onChange={e => setExpenseNote(e.target.value)}
-                type="text"
-                placeholder="تفاصيل..."
-                className="h-9 min-w-28 flex-1 rounded-full bg-field px-3 text-xs outline-none"
-              />
-              <button
-                type="button"
-                disabled={isSavingExpense}
-                onClick={saveExpense}
-                className="h-9 rounded-full bg-green px-3 text-xs font-semibold text-white hover:bg-green-600 cursor-pointer"
-              >
-                <Plus className="inline w-3.5 h-3.5 ml-1" />
-                حفظ
-              </button>
-            </div>
-            {monthExpenses.slice(0, 4).map(row => (
-              <div
-                key={row.id}
-                className="flex items-center justify-between border-b border-line py-2 text-xs gap-2"
-              >
-                <div className="min-w-0">
-                  <span className="font-semibold text-ink">{row.category}</span>
-                  {row.note && <span className="mr-1.5 text-ink-4 truncate">· {row.note}</span>}
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span className="font-bold text-red tabular-nums ml-1">{formatEGP(row.amount)}</span>
-                  <button
-                    type="button"
-                    onClick={() => setReviewItem({ kind: 'expense', item: row })}
-                    className="text-ink-3 hover:text-ink cursor-pointer"
-                    title="مراجعة التفاصيل"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingExpense(row);
-                      setEditExpAmount(String(row.amount));
-                      setEditExpCategory(row.category);
-                      setEditExpNote(row.note || '');
-                    }}
-                    className="text-ink-3 hover:text-ink cursor-pointer"
-                    title="تعديل"
-                  >
-                    <Edit2 className="w-3.5 h-3.5" />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => deleteExpense(row)}
-                    className="text-red cursor-pointer"
-                    title="حذف"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          {/* 4. Withdrawals (Deducted only on actual disbursement) */}
-          <div className="border-t border-line pt-3">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-ink">المسحوبات</span>
-              <span className="text-[11px] text-ink-3 tabular-nums">
-                مخصوم: {formatEGP(summary.paidWithdrawals)} · معلق: {formatEGP(summary.pendingWithdrawals)}
-              </span>
-            </div>
-            <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-2">
-              <input
-                aria-label="قيمة المسحوب"
-                value={withdrawalAmount}
-                onChange={e => setWithdrawalAmount(e.target.value)}
-                type="number"
-                placeholder="القيمة"
-                className="h-9 rounded-full bg-field px-3 text-xs font-semibold outline-none"
-              />
-              <input
-                aria-label="سبب المسحوب"
-                value={withdrawalReason}
-                onChange={e => setWithdrawalReason(e.target.value)}
-                type="text"
-                placeholder="السبب"
-                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
-              />
-              <input
-                aria-label="المسؤول عن المسحوب"
-                value={withdrawalResponsible}
-                onChange={e => setWithdrawalResponsible(e.target.value)}
-                type="text"
-                placeholder="المسؤول"
-                className="h-9 rounded-full bg-field px-3 text-xs outline-none"
-              />
-              <button
-                type="button"
-                disabled={isSavingWithdrawal}
-                onClick={saveWithdrawal}
-                className="h-9 rounded-full bg-ink px-3 text-xs font-semibold text-white hover:bg-neutral-800 cursor-pointer"
-              >
-                تسجيل مسحوب
-              </button>
-            </div>
-            <label className="mt-2 inline-flex items-center gap-2 text-[11px] text-ink-2 cursor-pointer">
-              <input
-                type="checkbox"
-                checked={withdrawalPaidNow}
-                onChange={e => setWithdrawalPaidNow(e.target.checked)}
-                className="rounded border-line-2 text-green-600"
-              />
-              <span>تم تنفيذ الصرف الفعلي (يُخصم فوراً من الرصيد)</span>
-            </label>
-            {monthWithdrawals.slice(0, 3).map(w => (
-              <div key={w.id} className="flex items-center justify-between border-b border-line py-2 text-xs gap-2">
-                <div className="min-w-0">
-                  <span className="font-semibold text-ink">{w.title}</span>
-                  <span className="mr-1.5 text-[11px] text-ink-3">({w.category})</span>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <span
-                    className={`font-bold tabular-nums ${
-                      w.status === 'paid' ? 'text-purple' : 'text-amber'
-                    }`}
-                  >
-                    {formatEGP(w.amount)}
-                  </span>
-                  {w.status !== 'paid' && (
-                    <button
-                      type="button"
-                      onClick={() => executeWithdrawalDisbursement(w)}
-                      className="rounded-full bg-green-tint px-2 py-0.5 text-[10px] font-bold text-green-ink border border-green-line cursor-pointer"
-                      title="تنفيذ الصرف الفعلي"
-                    >
-                      تنفيذ الصرف
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onReviewEntry(w)}
-                    className="text-ink-3 hover:text-ink cursor-pointer"
-                    title="تفاصيل"
-                  >
-                    <Eye className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="mt-3 flex items-center justify-between border-t border-line pt-3">
-            <span className="text-xs font-bold text-ink">إجمالي المستقطع الفعلي</span>
-            <span className="text-base font-bold text-red tabular-nums">
-              {formatEGP(summary.totalDeductions)}
-            </span>
+          <div className="mt-3 flex items-center justify-between border-t border-line pt-3 text-xs">
+            <span className="font-bold text-ink">إجمالي المستقطع الفعلي ({expenseCount})</span>
+            <span className="text-sm font-bold text-red tabular-nums">{formatEGP(summary.totalDeductions)}</span>
           </div>
         </section>
       </div>
