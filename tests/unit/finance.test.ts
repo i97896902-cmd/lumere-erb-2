@@ -10,8 +10,20 @@ import {
   resolveInvoiceEffectiveStatus,
   sanitizeExcelSheetName,
   suggestNextInvoiceNumber,
+  monthKeyOf,
+  dayKeyOf,
+  computeFinanceSummary,
+  invoiceDeadline,
 } from '../../src/utils/finance';
-import type { FinanceEntry, FinanceInvoice, FinanceSalary } from '../../src/types';
+import type {
+  FinanceEntry,
+  FinanceInvoice,
+  FinanceSalary,
+  DailyRevenue,
+  OperatingExpense,
+  FinanceExpense,
+  InvoiceRecord,
+} from '../../src/types';
 
 test('computeSalaryNet computes base + bonus - deductions and clamps at zero', () => {
   assert.equal(computeSalaryNet(10000, 1500, 500), 11000);
@@ -243,4 +255,52 @@ test('sanitizeExcelSheetName strips invalid Excel characters and caps at 31 char
   const sanitized = sanitizeExcelSheetName('LUMERE: [Group] / Very Long Subsidiary Name Here');
   assert.ok(sanitized.length <= 31);
   assert.equal(/[\\/*?:[\]]/.test(sanitized), false);
+});
+
+test('new finance summary accumulates Cairo days and deducts monthly streams without clamping net', () => {
+  const revenues: DailyRevenue[] = [
+    { id: 'r1', companyId: 'lumere', date: '2026-03-31', amount: 25000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z' },
+    { id: 'r2', companyId: 'lumere', date: '2026-03-30', amount: 10000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-03-30T00:00:00Z', updatedAt: '2026-03-30T00:00:00Z' },
+  ];
+  const operating: OperatingExpense[] = [
+    { id: 'o1', companyId: 'lumere', label: 'إيجار', amount: 8000, cadence: 'monthly', activeFrom: '2026-01', activeTo: '2026-12', createdBy: 'sa', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+    { id: 'o2', companyId: 'lumere', label: 'غير نشط', amount: 5000, cadence: 'monthly', activeFrom: '2026-04', createdBy: 'sa', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
+  ];
+  const expenses: FinanceExpense[] = [
+    { id: 'e1', companyId: 'lumere', category: 'صيانة', amount: 3000, date: '2026-03-31T20:00:00Z', createdBy: 'sa', createdAt: '2026-03-31T20:00:00Z', updatedAt: '2026-03-31T20:00:00Z' },
+  ];
+  const summary = computeFinanceSummary({
+    revenues,
+    salaries: [{ month: '2026-03', netSalary: 96000 }],
+    operating,
+    expenses,
+    month: '2026-03',
+  });
+  assert.equal(summary.revenue, 35000);
+  assert.equal(summary.operating, 8000);
+  assert.equal(summary.expenses, 3000);
+  assert.equal(summary.deductions, 107000);
+  assert.equal(summary.net, -72000);
+});
+
+test('Cairo date keys preserve 23:30 on 31 March', () => {
+  const cairo = new Date('2026-03-31T20:30:00Z');
+  assert.equal(monthKeyOf(cairo), '2026-03');
+  assert.equal(dayKeyOf(cairo), '2026-03-31');
+});
+
+test('invoiceDeadline calculates paid and unpaid Cairo deadlines', () => {
+  const base: InvoiceRecord = {
+    id: 'i1', companyId: 'lumere', direction: 'issued', number: 'S-1',
+    partyId: 'c1', partyName: 'عميل', issueDate: '2026-03-01',
+    dueDate: '2026-03-20', amount: 1000, currency: 'EGP', state: 'unpaid',
+    createdBy: 'sa', createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z',
+  };
+  const today = new Date('2026-03-16T12:00:00Z');
+  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-12' }, today).days, -4);
+  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-19' }, today).days, 3);
+  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-16' }, today).label, 'آخر يوم');
+  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-22' }, today).label, 'متبقي 6 أيام');
+  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-04-15' }, today).label, 'متبقي 30 يومًا');
+  assert.equal(invoiceDeadline({ ...base, state: 'paid' }, today).tone, 'paid');
 });

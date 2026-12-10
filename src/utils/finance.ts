@@ -12,6 +12,12 @@ import {
 } from '../types';
 import { PARENT_COMPANY_ID } from '../config/companies';
 import { formatLocalDate } from './sanitize';
+import type {
+  DailyRevenue,
+  FinanceExpense,
+  OperatingExpense,
+  InvoiceRecord,
+} from '../types';
 
 export const FINANCE_CATEGORIES = [
   'عملاء',
@@ -422,4 +428,125 @@ export function getInvoiceStatusLabel(status: FinanceInvoiceStatus): string {
     default:
       return status;
   }
+}
+
+function cairoDateParts(date: Date, timeZone = 'Africa/Cairo'): { year: number; month: number; day: number } {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).formatToParts(date);
+  const values = Object.fromEntries(parts.filter(p => p.type !== 'literal').map(p => [p.type, p.value]));
+  return {
+    year: Number(values.year),
+    month: Number(values.month),
+    day: Number(values.day),
+  };
+}
+
+export function monthKeyOf(date: Date, timeZone = 'Africa/Cairo'): string {
+  const parts = cairoDateParts(date, timeZone);
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}`;
+}
+
+export function dayKeyOf(date: Date, timeZone = 'Africa/Cairo'): string {
+  const parts = cairoDateParts(date, timeZone);
+  return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
+}
+
+export interface FinanceSummary {
+  revenue: number;
+  salaries: number;
+  operating: number;
+  expenses: number;
+  deductions: number;
+  net: number;
+}
+
+export function computeFinanceSummary(input: {
+  revenues: DailyRevenue[];
+  salaries: { netSalary: number; month: string }[];
+  operating: OperatingExpense[];
+  expenses: FinanceExpense[];
+  month: string;
+}): FinanceSummary {
+  const revenue = roundCurrency(
+    input.revenues
+      .filter(row => (row.date || '').slice(0, 7) === input.month)
+      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
+  );
+  const salaries = roundCurrency(
+    input.salaries
+      .filter(row => row.month === input.month)
+      .reduce((sum, row) => sum + (Number(row.netSalary) > 0 ? Number(row.netSalary) : 0), 0)
+  );
+  const operating = roundCurrency(
+    input.operating
+      .filter(row =>
+        row.activeFrom <= input.month &&
+        (!row.activeTo || row.activeTo >= input.month)
+      )
+      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
+  );
+  const expenses = roundCurrency(
+    input.expenses
+      .filter(row => (row.date || '').slice(0, 7) === input.month)
+      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
+  );
+  const deductions = roundCurrency(salaries + operating + expenses);
+  return {
+    revenue,
+    salaries,
+    operating,
+    expenses,
+    deductions,
+    net: roundCurrency(revenue - deductions),
+  };
+}
+
+export function invoiceDeadline(invoice: InvoiceRecord, today: Date): {
+  days: number;
+  label: string;
+  overdue: boolean;
+  tone: 'paid' | 'today' | 'soon' | 'far' | 'late';
+} {
+  if (invoice.state === 'paid') {
+    return { days: 0, label: '', overdue: false, tone: 'paid' };
+  }
+
+  const due = new Date(`${invoice.dueDate}T12:00:00Z`);
+  const todayCairo = `${dayKeyOf(today)}T12:00:00Z`;
+  const todayDate = new Date(todayCairo);
+  const days = Math.round((due.getTime() - todayDate.getTime()) / 86400000);
+
+  if (days < 0) {
+    return { days, label: `متأخر ${Math.abs(days)} أيام`, overdue: true, tone: 'late' };
+  }
+  if (days === 0) return { days, label: 'آخر يوم', overdue: false, tone: 'today' };
+  if (days === 1) return { days, label: 'غدًا', overdue: false, tone: 'soon' };
+  if (days <= 10) return { days, label: `متبقي ${days} أيام`, overdue: false, tone: 'soon' };
+  return { days, label: `متبقي ${days} يومًا`, overdue: false, tone: 'far' };
+}
+
+export function formatEGP(value: number): string {
+  const safe = Number.isFinite(Number(value)) ? Number(value) : 0;
+  const formatted = new Intl.NumberFormat('ar-EG-u-nu-latn', {
+    maximumFractionDigits: 0,
+  }).format(safe);
+  return `${formatted} ج.م`;
+}
+
+export function formatDay(date: Date): string {
+  return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
+    day: 'numeric',
+    month: 'long',
+  }).format(date);
+}
+
+export function formatCount(n: number, one: string, two: string, few: string, many: string): string {
+  if (n === 1) return one;
+  if (n === 2) return two;
+  if (n >= 3 && n <= 10) return `${n} ${few}`;
+  return `${n} ${many}`;
 }

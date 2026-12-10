@@ -1,5 +1,47 @@
 @import "tailwindcss";
 
+@theme {
+  --color-page: #F5F6F8;
+  --color-page-2: #F9FAFB;
+  --color-card: #FFFFFF;
+  --color-side: #F6F7F9;
+  --color-field: #F2F4F7;
+  --color-field-2: #F2F3F5;
+  --color-ink: #101828;
+  --color-ink-2: #475467;
+  --color-ink-3: #667085;
+  --color-ink-4: #98A2B3;
+  --color-line: #EAEDF1;
+  --color-line-2: #E4E7EC;
+  --color-green: #22C55E;
+  --color-green-600: #16A34A;
+  --color-green-700: #15803D;
+  --color-green-ink: #067647;
+  --color-green-tint: #ECFDF3;
+  --color-green-tint-2: #DCFCE7;
+  --color-green-line: #ABEFC6;
+  --color-red: #B42318;
+  --color-red-tint: #FEF3F2;
+  --color-red-line: #FECDCA;
+  --color-amber: #B54708;
+  --color-amber-tint: #FFFAEB;
+  --color-amber-line: #FEDF89;
+  --color-purple: #6941C6;
+  --color-purple-tint: #F4F3FF;
+  --color-blue: #175CD3;
+  --color-blue-tint: #EFF8FF;
+  --color-tile-ink: #101828;
+  --color-tile-indigo: #6366F1;
+  --color-tile-emerald: #12B76A;
+  --color-tile-purple: #A855F7;
+  --color-tile-orange: #F79009;
+  --color-tile-pink: #F63D68;
+  --color-tile-blue: #2E90FA;
+  --color-tile-cyan: #06AED4;
+  --color-tile-magenta: #EE46BC;
+  --color-tile-slate: #667085;
+}
+
 @layer base {
   :root {
     --font-sans: 'Cairo', 'Plus Jakarta Sans', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;

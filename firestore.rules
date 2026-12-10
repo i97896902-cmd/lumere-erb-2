@@ -679,6 +679,73 @@ service cloud.firestore {
         && isOptionalString(data, 'updatedAt', 64);
     }
 
+    function isValidDailyRevenue(data) {
+      return data.keys().hasAll(['companyId', 'date', 'amount', 'currency', 'createdBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'date', 'amount', 'currency', 'note', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidCompanyId(data.companyId)
+        && data.date is string && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.currency == 'EGP'
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'note', 1000)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidOperatingExpense(data) {
+      return data.keys().hasAll(['companyId', 'label', 'amount', 'cadence', 'activeFrom', 'createdBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'label', 'amount', 'cadence', 'activeFrom', 'activeTo', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidCompanyId(data.companyId)
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 120
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.cadence == 'monthly'
+        && data.activeFrom is string && data.activeFrom.matches('^[0-9]{4}-[0-9]{2}$')
+        && (!('activeTo' in data) || data.activeTo == null || data.activeTo.matches('^[0-9]{4}-[0-9]{2}$'))
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFinanceExpense(data) {
+      return data.keys().hasAll(['companyId', 'category', 'amount', 'date', 'createdBy'])
+        && data.keys().hasOnly(['id', 'companyId', 'category', 'amount', 'date', 'note', 'createdBy', 'createdAt', 'updatedAt'])
+        && isValidCompanyId(data.companyId)
+        && data.category in ['صيانة', 'نقل', 'مستلزمات', 'ضيافة', 'أخرى']
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 64
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'note', 1000)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidInvoiceRecord(data) {
+      return data.keys().hasAll([
+          'companyId', 'direction', 'number', 'partyId', 'partyName',
+          'issueDate', 'dueDate', 'amount', 'currency', 'state', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'direction', 'number', 'partyId', 'partyName',
+          'issueDate', 'dueDate', 'amount', 'currency', 'state', 'paidAt',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && data.direction in ['issued', 'received']
+        && data.number is string && data.number.size() >= 1 && data.number.size() <= 80
+        && isValidId(data.partyId)
+        && data.partyName is string && data.partyName.size() >= 1 && data.partyName.size() <= 200
+        && data.issueDate is string && data.issueDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+        && data.dueDate is string && data.dueDate.size() == 10
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.currency == 'EGP'
+        && data.state in ['paid', 'unpaid']
+        && (data.state == 'paid' || data.dueDate != '')
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'paidAt', 64)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
     // =========================================================================
     // 4. ADMINS (Server-managed UID verification map)
     // =========================================================================
@@ -1142,6 +1209,39 @@ service cloud.firestore {
     // =========================================================================
     // 15. FINANCE (SUPER_ADMIN ONLY)
     // =========================================================================
+    match /finance_daily_revenue/{revenueId} {
+      allow get, list: if isVerifiedUser() && isSuperAdmin();
+      allow create: if isVerifiedUser() && isSuperAdmin() && isValidId(revenueId)
+        && isValidDailyRevenue(incoming())
+        && request.resource.data.companyId != 'lumere-group';
+      allow update: if isVerifiedUser() && isSuperAdmin() && isValidDailyRevenue(incoming())
+        && isImmutableField('createdAt')
+        && request.resource.data.companyId == resource.data.companyId;
+      allow delete: if isVerifiedUser() && isSuperAdmin();
+    }
+
+    match /finance_operating_expenses/{expenseId} {
+      allow get, list: if isVerifiedUser() && isSuperAdmin();
+      allow create: if isVerifiedUser() && isSuperAdmin() && isValidId(expenseId)
+        && isValidOperatingExpense(incoming())
+        && request.resource.data.companyId != 'lumere-group';
+      allow update: if isVerifiedUser() && isSuperAdmin() && isValidOperatingExpense(incoming())
+        && isImmutableField('createdAt')
+        && request.resource.data.companyId == resource.data.companyId;
+      allow delete: if isVerifiedUser() && isSuperAdmin();
+    }
+
+    match /finance_expenses/{expenseId} {
+      allow get, list: if isVerifiedUser() && isSuperAdmin();
+      allow create: if isVerifiedUser() && isSuperAdmin() && isValidId(expenseId)
+        && isValidFinanceExpense(incoming())
+        && request.resource.data.companyId != 'lumere-group';
+      allow update: if isVerifiedUser() && isSuperAdmin() && isValidFinanceExpense(incoming())
+        && isImmutableField('createdAt')
+        && request.resource.data.companyId == resource.data.companyId;
+      allow delete: if isVerifiedUser() && isSuperAdmin();
+    }
+
     match /finance_entries/{entryId} {
       allow get: if isValidId(entryId) && isSuperAdmin();
       allow list: if isSuperAdmin();

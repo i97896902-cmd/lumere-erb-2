@@ -61,6 +61,9 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
     'match /finance_salaries/{salaryId}',
     'match /finance_salary_profiles/{profileId}',
     'match /finance_invoices/{invoiceId}',
+    'match /finance_daily_revenue/{revenueId}',
+    'match /finance_operating_expenses/{expenseId}',
+    'match /finance_expenses/{expenseId}',
   ];
 
   for (const matchDecl of requiredMatches) {
@@ -105,6 +108,10 @@ test('firestore.rules defines standalone isValid[Entity] blueprints with strict 
     'function isValidFinanceSalary(data)',
     'function isValidFinanceSalaryProfile(data)',
     'function isValidFinanceInvoice(data)',
+    'function isValidDailyRevenue(data)',
+    'function isValidOperatingExpense(data)',
+    'function isValidFinanceExpense(data)',
+    'function isValidInvoiceRecord(data)',
   ];
 
   for (const validator of requiredValidators) {

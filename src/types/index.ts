@@ -538,3 +538,62 @@ export interface FinanceInvoice {
   createdAt: string;
   updatedAt: string;
 }
+
+export type FinanceExpenseCategory = 'صيانة' | 'نقل' | 'مستلزمات' | 'ضيافة' | 'أخرى';
+export type InvoiceDirection = 'issued' | 'received';
+export type InvoiceState = 'paid' | 'unpaid';
+
+export interface DailyRevenue {
+  id: string;
+  companyId: string;
+  date: string;
+  amount: number;
+  currency: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OperatingExpense {
+  id: string;
+  companyId: string;
+  label: string;
+  amount: number;
+  cadence: 'monthly';
+  activeFrom: string;
+  activeTo?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface FinanceExpense {
+  id: string;
+  companyId: string;
+  category: FinanceExpenseCategory;
+  amount: number;
+  date: string;
+  note?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface InvoiceRecord {
+  id: string;
+  companyId: string;
+  direction: InvoiceDirection;
+  number: string;
+  partyId: string;
+  partyName: string;
+  issueDate: string;
+  dueDate: string;
+  amount: number;
+  currency: string;
+  state: InvoiceState;
+  paidAt?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}

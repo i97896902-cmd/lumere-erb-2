@@ -66,6 +66,7 @@ import { Modal } from '../../components/ui/Modal';
 import { Input, Select, Textarea } from '../../components/ui/Input';
 import { FinancePrintInvoiceModal } from './FinancePrintInvoiceModal';
 import { FinanceExcelImportModal } from './FinanceExcelImportModal';
+import { OverviewTab } from './OverviewTab';
 
 interface FinanceViewProps {
   entries: FinanceEntry[];
@@ -78,7 +79,7 @@ interface FinanceViewProps {
   onRefresh: () => void;
 }
 
-type FinanceInnerTab = 'entries' | 'salaries' | 'invoices';
+type FinanceInnerTab = 'overview' | 'entries' | 'salaries' | 'invoices';
 
 type DeleteConfirmTarget =
   | { kind: 'entry'; item: FinanceEntry }
@@ -150,9 +151,11 @@ export function FinanceView({
   const { showToast } = useToast();
 
   // Internal tabs
-  const [activeTab, setActiveTab] = useState<FinanceInnerTab>('entries');
+  const [activeTab, setActiveTab] = useState<FinanceInnerTab>('overview');
   const [isExporting, setIsExporting] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
+  const [overviewSearch, setOverviewSearch] = useState('');
+  const [focusRevenue, setFocusRevenue] = useState<(() => void) | null>(null);
 
   // Lookup maps
   const companyMap = useMemo(() => Object.fromEntries(companies.map(c => [c.id, c])), [companies]);
@@ -1067,6 +1070,18 @@ export function FinanceView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {activeTab === 'overview' && (
+            <div className="relative">
+              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-4" />
+              <input
+                aria-label="البحث في الفواتير"
+                value={overviewSearch}
+                onChange={e => setOverviewSearch(e.target.value)}
+                placeholder="بحث في الفواتير"
+                className="h-9 w-full min-w-52 rounded-full bg-field-2 px-4 pr-4 pl-9 text-xs text-ink outline-none"
+              />
+            </div>
+          )}
           <Button
             id="btn-finance-export-excel"
             size="sm"
@@ -1086,6 +1101,17 @@ export function FinanceView({
           >
             استيراد من Excel
           </Button>
+          {activeTab === 'overview' && (
+            <Button
+              id="btn-finance-add-revenue"
+              size="sm"
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => focusRevenue?.()}
+            >
+              تسجيل إيراد
+            </Button>
+          )}
           {activeTab === 'entries' && (
             <Button
               id="btn-finance-add-entry"
@@ -1229,6 +1255,18 @@ export function FinanceView({
       {/* Internal Section Tabs */}
       <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-slate-200/80 w-fit">
         <button
+          id="tab-finance-overview"
+          type="button"
+          onClick={() => setActiveTab('overview')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+            activeTab === 'overview'
+              ? 'bg-[#18181B] text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          النظرة العامة
+        </button>
+        <button
           id="tab-finance-entries"
           type="button"
           onClick={() => setActiveTab('entries')}
@@ -1270,6 +1308,14 @@ export function FinanceView({
           <span>الفواتير ({scopedInvoices.length})</span>
         </button>
       </div>
+
+      {activeTab === 'overview' && (
+        <OverviewTab
+          salaries={scopedSalaries}
+          search={overviewSearch}
+          onFocusRevenue={setFocusRevenue}
+        />
+      )}
 
       {/* ================================================================== */}
       {/* TAB 1: REVENUE & EXPENSES (الحركات المالية)                         */}

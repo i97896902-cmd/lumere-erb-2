@@ -38,6 +38,10 @@ import {
   FinanceSalaryProfile,
   FinanceInvoice,
   FinanceSourceType,
+  DailyRevenue,
+  OperatingExpense,
+  FinanceExpense,
+  InvoiceRecord,
 } from '../../types';
 import {
   DEFAULT_SUBSIDIARY_ID,
@@ -72,6 +76,10 @@ const FINANCE_ENTRIES_COLLECTION = 'finance_entries';
 const FINANCE_SALARIES_COLLECTION = 'finance_salaries';
 const FINANCE_SALARY_PROFILES_COLLECTION = 'finance_salary_profiles';
 const FINANCE_INVOICES_COLLECTION = 'finance_invoices';
+const FINANCE_DAILY_REVENUE_COLLECTION = 'finance_daily_revenue';
+const FINANCE_OPERATING_EXPENSES_COLLECTION = 'finance_operating_expenses';
+const FINANCE_EXPENSES_COLLECTION = 'finance_expenses';
+const FINANCE_INVOICE_RECORDS_COLLECTION = 'finance_invoices';
 
 export interface StoredReport {
   id: string;
@@ -2541,6 +2549,147 @@ export const FirestoreDataService = {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `${FINANCE_INVOICES_COLLECTION}/${invoiceId}`);
     }
+  },
+
+  async getDailyRevenues(companyId?: string | null, month?: string, actor?: User | null): Promise<DailyRevenue[]> {
+    assertSuperAdminActor(actor);
+    try {
+      let q = buildCompanyScopedQuery(FINANCE_DAILY_REVENUE_COLLECTION, companyId);
+      if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
+      const snap = await getDocs(q);
+      return snap.docs.map(d => ({ id: d.id, ...d.data() } as DailyRevenue));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_DAILY_REVENUE_COLLECTION);
+    }
+  },
+
+  subscribeDailyRevenues(callback: (rows: DailyRevenue[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
+    let q = buildCompanyScopedQuery(FINANCE_DAILY_REVENUE_COLLECTION, companyId);
+    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
+    return onSnapshot(q, snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as DailyRevenue))), err => {
+      handleFirestoreError(err, OperationType.LIST, FINANCE_DAILY_REVENUE_COLLECTION);
+      callback([]);
+    });
+  },
+
+  async createDailyRevenue(data: Omit<DailyRevenue, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<DailyRevenue> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
+    const now = new Date().toISOString();
+    const row = {
+      ...data,
+      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      amount,
+      currency: 'EGP',
+      date: (data.date || now.slice(0, 10)).slice(0, 10),
+      createdBy: safeActor.uid || safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const refDoc = await addDoc(collection(db, FINANCE_DAILY_REVENUE_COLLECTION), row);
+    return { id: refDoc.id, ...row };
+  },
+
+  async deleteDailyRevenue(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    await deleteDoc(doc(db, FINANCE_DAILY_REVENUE_COLLECTION, id));
+  },
+
+  async getOperatingExpenses(companyId?: string | null, actor?: User | null): Promise<OperatingExpense[]> {
+    assertSuperAdminActor(actor);
+    const snap = await getDocs(buildCompanyScopedQuery(FINANCE_OPERATING_EXPENSES_COLLECTION, companyId));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as OperatingExpense));
+  },
+  subscribeOperatingExpenses(callback: (rows: OperatingExpense[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
+    return onSnapshot(buildCompanyScopedQuery(FINANCE_OPERATING_EXPENSES_COLLECTION, companyId),
+      snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as OperatingExpense))),
+      () => callback([])
+    );
+  },
+  async createOperatingExpense(data: Omit<OperatingExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<OperatingExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+    const row = { ...data, companyId: resolveFinanceCompanyId(data.companyId, safeActor), cadence: 'monthly' as const,
+      createdBy: safeActor.uid || safeActor.id, createdAt: now, updatedAt: now };
+    const refDoc = await addDoc(collection(db, FINANCE_OPERATING_EXPENSES_COLLECTION), row);
+    return { id: refDoc.id, ...row };
+  },
+  async updateOperatingExpense(id: string, partial: Partial<OperatingExpense>, actor: User): Promise<OperatingExpense> {
+    assertSuperAdminActor(actor);
+    const refDoc = doc(db, FINANCE_OPERATING_EXPENSES_COLLECTION, id);
+    const existing = await getDoc(refDoc);
+    if (!existing.exists()) throw new Error('مصروف التشغيل غير موجود.');
+    const updated = { ...existing.data(), ...partial, companyId: existing.data()?.companyId, updatedAt: new Date().toISOString() };
+    await updateDoc(refDoc, updated);
+    return { id, ...updated } as OperatingExpense;
+  },
+  async deleteOperatingExpense(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    await deleteDoc(doc(db, FINANCE_OPERATING_EXPENSES_COLLECTION, id));
+  },
+
+  async getFinanceExpenses(companyId?: string | null, month?: string, actor?: User | null): Promise<FinanceExpense[]> {
+    assertSuperAdminActor(actor);
+    let q = buildCompanyScopedQuery(FINANCE_EXPENSES_COLLECTION, companyId);
+    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
+    const snap = await getDocs(q);
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceExpense));
+  },
+  subscribeFinanceExpenses(callback: (rows: FinanceExpense[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
+    let q = buildCompanyScopedQuery(FINANCE_EXPENSES_COLLECTION, companyId);
+    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
+    return onSnapshot(q, snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceExpense))), () => callback([]));
+  },
+  async createFinanceExpense(data: Omit<FinanceExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<FinanceExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const now = new Date().toISOString();
+    const row = { ...data, companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      date: data.date || now, createdBy: safeActor.uid || safeActor.id, createdAt: now, updatedAt: now };
+    const refDoc = await addDoc(collection(db, FINANCE_EXPENSES_COLLECTION), row);
+    return { id: refDoc.id, ...row };
+  },
+  async updateFinanceExpense(id: string, partial: Partial<FinanceExpense>, actor: User): Promise<FinanceExpense> {
+    assertSuperAdminActor(actor);
+    const refDoc = doc(db, FINANCE_EXPENSES_COLLECTION, id);
+    const existing = await getDoc(refDoc);
+    if (!existing.exists()) throw new Error('المصروف غير موجود.');
+    const updated = { ...existing.data(), ...partial, companyId: existing.data()?.companyId, updatedAt: new Date().toISOString() };
+    await updateDoc(refDoc, updated);
+    return { id, ...updated } as FinanceExpense;
+  },
+  async deleteFinanceExpense(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    await deleteDoc(doc(db, FINANCE_EXPENSES_COLLECTION, id));
+  },
+
+  async getInvoiceRecords(companyId?: string | null, actor?: User | null): Promise<InvoiceRecord[]> {
+    assertSuperAdminActor(actor);
+    const snap = await getDocs(buildCompanyScopedQuery(FINANCE_INVOICE_RECORDS_COLLECTION, companyId));
+    return snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as InvoiceRecord));
+  },
+  subscribeInvoiceRecords(callback: (rows: InvoiceRecord[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
+    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
+    return onSnapshot(buildCompanyScopedQuery(FINANCE_INVOICE_RECORDS_COLLECTION, companyId),
+      snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as InvoiceRecord))),
+      () => callback([])
+    );
+  },
+  async setInvoiceState(id: string, stateValue: 'paid' | 'unpaid', actor: User): Promise<InvoiceRecord> {
+    assertSuperAdminActor(actor);
+    const refDoc = doc(db, FINANCE_INVOICE_RECORDS_COLLECTION, id);
+    const snap = await getDoc(refDoc);
+    if (!snap.exists()) throw new Error('الفاتورة غير موجودة.');
+    const partial: Partial<InvoiceRecord> = {
+      state: stateValue,
+      paidAt: stateValue === 'paid' ? new Date().toISOString() : undefined,
+      updatedAt: new Date().toISOString(),
+    };
+    await updateDoc(refDoc, partial as object);
+    return { id, ...snap.data(), ...partial } as unknown as InvoiceRecord;
   },
 };
 

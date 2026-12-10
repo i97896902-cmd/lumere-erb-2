@@ -23,6 +23,10 @@ import {
   FinanceInvoice,
   FinanceInvoiceStatus,
   FinanceSourceType,
+  DailyRevenue,
+  OperatingExpense,
+  FinanceExpense,
+  InvoiceRecord,
 } from '../../types';
 import {
   CORE_COMPANIES,
@@ -80,6 +84,10 @@ interface LocalStoreState {
   financeSalaries: FinanceSalary[];
   financeSalaryProfiles: FinanceSalaryProfile[];
   financeInvoices: FinanceInvoice[];
+  financeDailyRevenues: DailyRevenue[];
+  financeOperatingExpenses: OperatingExpense[];
+  financeExpenses: FinanceExpense[];
+  financeInvoiceRecords: InvoiceRecord[];
 }
 
 type StoreKey = keyof LocalStoreState;
@@ -102,6 +110,10 @@ const listeners: Record<StoreKey, Set<Listener>> = {
   financeSalaries: new Set(),
   financeSalaryProfiles: new Set(),
   financeInvoices: new Set(),
+  financeDailyRevenues: new Set(),
+  financeOperatingExpenses: new Set(),
+  financeExpenses: new Set(),
+  financeInvoiceRecords: new Set(),
 };
 
 function buildInitialDepartments(): Department[] {
@@ -140,6 +152,10 @@ function createInitialState(): LocalStoreState {
     financeSalaries: [],
     financeSalaryProfiles: [],
     financeInvoices: [],
+    financeDailyRevenues: [],
+    financeOperatingExpenses: [],
+    financeExpenses: [],
+    financeInvoiceRecords: [],
   };
 }
 
@@ -177,6 +193,10 @@ function readState(): LocalStoreState {
       financeSalaries: Array.isArray(parsed.financeSalaries) ? parsed.financeSalaries : [],
       financeSalaryProfiles: Array.isArray(parsed.financeSalaryProfiles) ? parsed.financeSalaryProfiles : [],
       financeInvoices: Array.isArray(parsed.financeInvoices) ? parsed.financeInvoices : [],
+      financeDailyRevenues: Array.isArray(parsed.financeDailyRevenues) ? parsed.financeDailyRevenues : [],
+      financeOperatingExpenses: Array.isArray(parsed.financeOperatingExpenses) ? parsed.financeOperatingExpenses : [],
+      financeExpenses: Array.isArray(parsed.financeExpenses) ? parsed.financeExpenses : [],
+      financeInvoiceRecords: Array.isArray(parsed.financeInvoiceRecords) ? parsed.financeInvoiceRecords : [],
     };
     return cachedState;
   } catch {
@@ -2118,5 +2138,272 @@ export const LocalDataService = {
       timestamp: now,
       metadata: 'حذف فاتورة مقيدة الصلاحية',
     });
+  },
+
+  // ==========================================
+  // FINANCE OVERVIEW (SUPER_ADMIN ONLY)
+  // ==========================================
+  async getDailyRevenues(companyId?: string | null, month?: string, actor?: User | null): Promise<DailyRevenue[]> {
+    assertSuperAdminActor(actor);
+    return filterByCompany(readState().financeDailyRevenues, companyId)
+      .filter(row => !month || (row.date || '').slice(0, 7) === month)
+      .sort((a, b) => b.date.localeCompare(a.date));
+  },
+
+  subscribeDailyRevenues(callback: (rows: DailyRevenue[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeDailyRevenues', () => {
+      callback(
+        filterByCompany(readState().financeDailyRevenues, companyId)
+          .filter(row => !month || (row.date || '').slice(0, 7) === month)
+          .sort((a, b) => b.date.localeCompare(a.date))
+      );
+    });
+  },
+
+  async createDailyRevenue(data: Omit<DailyRevenue, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<DailyRevenue> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
+    const state = readState();
+    const now = new Date().toISOString();
+    const row: DailyRevenue = {
+      id: makeId('rev'),
+      ...data,
+      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      amount,
+      currency: 'EGP',
+      date: (data.date || formatLocalDate(new Date())).slice(0, 10),
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.financeDailyRevenues.unshift(row);
+    persistState(['financeDailyRevenues']);
+    await this.logActivity({
+      companyId: row.companyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Created',
+      target: 'أضاف إيرادًا يوميًا',
+      targetId: row.id,
+      timestamp: now,
+      metadata: 'إيراد يومي مقيد للمدير الأعلى',
+    });
+    return row;
+  },
+
+  async deleteDailyRevenue(id: string, actor: User, companyId?: string): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeDailyRevenues.find(row => row.id === id);
+    state.financeDailyRevenues = state.financeDailyRevenues.filter(row => row.id !== id);
+    persistState(['financeDailyRevenues']);
+    if (existing) {
+      await this.logActivity({
+        companyId: resolveFinanceCompanyId(existing.companyId || companyId, safeActor),
+        actorId: safeActor.id,
+        actorName: safeActor.displayName,
+        actorRole: normalizeRole(safeActor.role, safeActor.email),
+        action: 'Finance Entry Deleted',
+        target: 'حذف إيراد يومي',
+        targetId: id,
+        timestamp: new Date().toISOString(),
+        metadata: 'حذف إيراد مقيد للمدير الأعلى',
+      });
+    }
+  },
+
+  async getOperatingExpenses(companyId?: string | null, actor?: User | null): Promise<OperatingExpense[]> {
+    assertSuperAdminActor(actor);
+    return filterByCompany(readState().financeOperatingExpenses, companyId);
+  },
+
+  subscribeOperatingExpenses(callback: (rows: OperatingExpense[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
+    if (!isSuperAdmin(actor)) return () => { callback([]); };
+    return subscribeKey('financeOperatingExpenses', () => callback(filterByCompany(readState().financeOperatingExpenses, companyId)));
+  },
+
+  async createOperatingExpense(data: Omit<OperatingExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<OperatingExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ مصروف التشغيل أكبر من صفر.');
+    const state = readState();
+    const now = new Date().toISOString();
+    const row: OperatingExpense = {
+      id: makeId('opex'),
+      ...data,
+      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      amount,
+      cadence: 'monthly',
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.financeOperatingExpenses.unshift(row);
+    persistState(['financeOperatingExpenses']);
+    return row;
+  },
+
+  async updateOperatingExpense(id: string, partial: Partial<OperatingExpense>, actor: User): Promise<OperatingExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeOperatingExpenses.find(row => row.id === id);
+    if (!existing) throw new Error('مصروف التشغيل غير موجود.');
+    const updated: OperatingExpense = {
+      ...existing,
+      ...stripUndefined(partial),
+      companyId: existing.companyId,
+      updatedAt: new Date().toISOString(),
+    };
+    state.financeOperatingExpenses = state.financeOperatingExpenses.map(row => row.id === id ? updated : row);
+    persistState(['financeOperatingExpenses']);
+    return updated;
+  },
+
+  async deleteOperatingExpense(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    const state = readState();
+    state.financeOperatingExpenses = state.financeOperatingExpenses.filter(row => row.id !== id);
+    persistState(['financeOperatingExpenses']);
+  },
+
+  async getFinanceExpenses(companyId?: string | null, month?: string, actor?: User | null): Promise<FinanceExpense[]> {
+    assertSuperAdminActor(actor);
+    return filterByCompany(readState().financeExpenses, companyId)
+      .filter(row => !month || (row.date || '').slice(0, 7) === month);
+  },
+
+  subscribeFinanceExpenses(callback: (rows: FinanceExpense[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
+    if (!isSuperAdmin(actor)) return () => { callback([]); };
+    return subscribeKey('financeExpenses', () => {
+      callback(filterByCompany(readState().financeExpenses, companyId).filter(row => !month || (row.date || '').slice(0, 7) === month));
+    });
+  },
+
+  async createFinanceExpense(data: Omit<FinanceExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<FinanceExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ المصروف أكبر من صفر.');
+    const state = readState();
+    const now = new Date().toISOString();
+    const row: FinanceExpense = {
+      id: makeId('expense'),
+      ...data,
+      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      amount,
+      date: data.date || now,
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.financeExpenses.unshift(row);
+    persistState(['financeExpenses']);
+    await this.logActivity({
+      companyId: row.companyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Finance Entry Created',
+      target: 'سجّل مصروفًا',
+      targetId: row.id,
+      timestamp: now,
+      metadata: 'مصروف مقيد للمدير الأعلى',
+    });
+    return row;
+  },
+
+  async updateFinanceExpense(id: string, partial: Partial<FinanceExpense>, actor: User): Promise<FinanceExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeExpenses.find(row => row.id === id);
+    if (!existing) throw new Error('المصروف غير موجود.');
+    const updated = { ...existing, ...stripUndefined(partial), companyId: existing.companyId, updatedAt: new Date().toISOString() };
+    state.financeExpenses = state.financeExpenses.map(row => row.id === id ? updated : row);
+    persistState(['financeExpenses']);
+    return updated;
+  },
+
+  async deleteFinanceExpense(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    const state = readState();
+    state.financeExpenses = state.financeExpenses.filter(row => row.id !== id);
+    persistState(['financeExpenses']);
+  },
+
+  async getInvoiceRecords(companyId?: string | null, actor?: User | null): Promise<InvoiceRecord[]> {
+    assertSuperAdminActor(actor);
+    return filterByCompany(readState().financeInvoiceRecords, companyId);
+  },
+
+  subscribeInvoiceRecords(callback: (rows: InvoiceRecord[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
+    if (!isSuperAdmin(actor)) return () => { callback([]); };
+    return subscribeKey('financeInvoiceRecords', () => callback(filterByCompany(readState().financeInvoiceRecords, companyId)));
+  },
+
+  async createInvoiceRecord(data: Omit<InvoiceRecord, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<InvoiceRecord> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ الفاتورة أكبر من صفر.');
+    const state = readState();
+    const now = new Date().toISOString();
+    const row: InvoiceRecord = {
+      id: makeId('inv'),
+      ...data,
+      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
+      amount,
+      currency: 'EGP',
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    };
+    state.financeInvoiceRecords.unshift(row);
+    persistState(['financeInvoiceRecords']);
+    return row;
+  },
+
+  async updateInvoiceRecord(id: string, partial: Partial<InvoiceRecord>, actor: User): Promise<InvoiceRecord> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeInvoiceRecords.find(row => row.id === id);
+    if (!existing) throw new Error('الفاتورة غير موجودة.');
+    const updated = { ...existing, ...stripUndefined(partial), companyId: existing.companyId, updatedAt: new Date().toISOString() };
+    state.financeInvoiceRecords = state.financeInvoiceRecords.map(row => row.id === id ? updated : row);
+    persistState(['financeInvoiceRecords']);
+    return updated;
+  },
+
+  async deleteInvoiceRecord(id: string, actor: User): Promise<void> {
+    assertSuperAdminActor(actor);
+    const state = readState();
+    state.financeInvoiceRecords = state.financeInvoiceRecords.filter(row => row.id !== id);
+    persistState(['financeInvoiceRecords']);
+  },
+
+  async setInvoiceState(id: string, stateValue: 'paid' | 'unpaid', actor: User): Promise<InvoiceRecord> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const existing = state.financeInvoiceRecords.find(row => row.id === id);
+    if (!existing) throw new Error('الفاتورة غير موجودة.');
+    const updated: InvoiceRecord = stateValue === 'paid'
+      ? {
+          ...existing,
+          state: stateValue,
+          paidAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        }
+      : stripUndefined({
+          ...existing,
+          state: stateValue,
+          updatedAt: new Date().toISOString(),
+        }) as unknown as InvoiceRecord;
+    if (stateValue === 'unpaid') delete updated.paidAt;
+    state.financeInvoiceRecords = state.financeInvoiceRecords.map(row => row.id === id ? updated : row);
+    persistState(['financeInvoiceRecords']);
+    return updated;
   },
 };
