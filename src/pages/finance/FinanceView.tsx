@@ -24,6 +24,9 @@ import {
   ArrowDownLeft,
   ArrowUpRight,
   Calendar,
+  Repeat,
+  PauseCircle,
+  PlayCircle,
 } from 'lucide-react';
 import {
   ActivityLog,
@@ -31,6 +34,8 @@ import {
   FinanceEntry,
   FinanceEntryStatus,
   FinanceEntryType,
+  FinanceFixedExpense,
+  FinanceFixedExpenseEntryType,
   FinanceInvoice,
   FinanceInvoiceDirection,
   FinanceInvoiceItem,
@@ -50,6 +55,7 @@ import { canManageFinance, canViewFinance, isActiveStatus } from '../../utils/rb
 import { formatLocalDate } from '../../utils/sanitize';
 import {
   FINANCE_CATEGORIES,
+  FINANCE_FIXED_EXPENSE_CATEGORIES,
   FINANCE_OPERATING_CATEGORIES,
   FINANCE_PAYMENT_METHODS,
   FINANCE_PRIMARY_CURRENCY,
@@ -57,10 +63,12 @@ import {
   computeDailyFinanceSeries,
   computeEntriesSummary,
   computeFinanceOverview,
+  computeFixedExpensesSummary,
   computeInvoiceTotals,
   computeMonthlyFinanceReport,
   computeSalaryNet,
   filterFinanceEntries,
+  findExistingGeneratedFixedExpenseEntry,
   formatFinanceAmount,
   getCurrentMonthYM,
   getEntryStatusLabel,
@@ -90,10 +98,12 @@ interface FinanceViewProps {
   salaries: FinanceSalary[];
   salaryProfiles: FinanceSalaryProfile[];
   invoices: FinanceInvoice[];
+  fixedExpenses?: FinanceFixedExpense[];
   employees: User[];
   clients: Client[];
   projects: Project[];
   activityLogs?: ActivityLog[];
+  onOpenEmployeeFinance?: (employeeId: string) => void;
   onRefresh: () => void;
 }
 
@@ -110,6 +120,7 @@ type DeleteConfirmTarget =
   | { kind: 'entry'; item: FinanceEntry }
   | { kind: 'salary'; item: FinanceSalary }
   | { kind: 'invoice'; item: FinanceInvoice }
+  | { kind: 'fixed_expense'; item: FinanceFixedExpense }
   | null;
 
 function getDefaultCategoryForType(type: FinanceEntryType): string {
@@ -159,10 +170,12 @@ export function FinanceView({
   salaries,
   salaryProfiles,
   invoices,
+  fixedExpenses = [],
   employees,
   clients,
   projects,
   activityLogs = [],
+  onOpenEmployeeFinance,
   onRefresh,
 }: FinanceViewProps) {
   const { currentUser, isSuperAdmin } = useAuth();
@@ -203,6 +216,10 @@ export function FinanceView({
     () => (isGroupView ? invoices : invoices.filter(inv => inv.companyId === activeCompanyId)),
     [invoices, isGroupView, activeCompanyId]
   );
+  const scopedFixedExpenses = useMemo(
+    () => (isGroupView ? fixedExpenses : fixedExpenses.filter(f => f.companyId === activeCompanyId)),
+    [fixedExpenses, isGroupView, activeCompanyId]
+  );
 
   const todayStr = formatLocalDate(new Date());
   const overview = useMemo(
@@ -239,6 +256,7 @@ export function FinanceView({
   const [entryDate, setEntryDate] = useState(() => formatLocalDate(new Date()));
   const [entryStatus, setEntryStatus] = useState<FinanceEntryStatus>('paid');
   const [entryReason, setEntryReason] = useState('');
+  const [entryEmployeeId, setEntryEmployeeId] = useState('');
   const [entryResponsiblePerson, setEntryResponsiblePerson] = useState('');
   const [entryDisbursedAt, setEntryDisbursedAt] = useState(() => formatLocalDate(new Date()));
   const [entryClientId, setEntryClientId] = useState('');
@@ -259,13 +277,32 @@ export function FinanceView({
   const [revenueSelectedDay, setRevenueSelectedDay] = useState<string>('');
 
   // ==========================================
-  // TAB 3 STATE: OPERATING EXPENSES
+  // TAB 3 STATE: OPERATING & FIXED EXPENSES
   // ==========================================
   const [opExSearch, setOpExSearch] = useState('');
   const [opExCompanyFilter, setOpExCompanyFilter] = useState<string>('all');
   const [opExCategoryFilter, setOpExCategoryFilter] = useState<string>('all');
   const [opExMonthFilter, setOpExMonthFilter] = useState<string>('');
   const [opExStatusFilter, setOpExStatusFilter] = useState<'all' | FinanceEntryStatus>('all');
+  const [fixedGenMonth, setFixedGenMonth] = useState<string>(() => getCurrentMonthYM());
+  const [isGeneratingFixed, setIsGeneratingFixed] = useState(false);
+  const [togglingFixedId, setTogglingFixedId] = useState<string | null>(null);
+  const [payingEntryId, setPayingEntryId] = useState<string | null>(null);
+
+  // Add / Edit Fixed Recurring Expense Modal
+  const [isFixedModalOpen, setIsFixedModalOpen] = useState(false);
+  const [editingFixedExpense, setEditingFixedExpense] = useState<FinanceFixedExpense | null>(null);
+  const [fixedCompanyId, setFixedCompanyId] = useState(defaultWriteCompanyId);
+  const [fixedTitle, setFixedTitle] = useState('');
+  const [fixedCategory, setFixedCategory] = useState<string>('إيجار');
+  const [fixedEntryType, setFixedEntryType] =
+    useState<FinanceFixedExpenseEntryType>('operating_expense');
+  const [fixedAmount, setFixedAmount] = useState('');
+  const [fixedDueDay, setFixedDueDay] = useState('1');
+  const [fixedPaymentMethod, setFixedPaymentMethod] = useState('تحويل بنكي');
+  const [fixedIsActive, setFixedIsActive] = useState(true);
+  const [fixedNotes, setFixedNotes] = useState('');
+  const [isSavingFixed, setIsSavingFixed] = useState(false);
 
   // ==========================================
   // TAB 4 STATE: WITHDRAWALS
@@ -496,6 +533,33 @@ export function FinanceView({
     return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
   }, [filteredOpEx]);
 
+  const filteredFixedExpenses = useMemo(() => {
+    const q = opExSearch.trim().toLowerCase();
+    return scopedFixedExpenses.filter(item => {
+      if (isGroupView && opExCompanyFilter !== 'all' && item.companyId !== opExCompanyFilter) {
+        return false;
+      }
+      if (opExCategoryFilter !== 'all' && item.category !== opExCategoryFilter) {
+        return false;
+      }
+      if (q) {
+        const hay = `${item.title} ${item.category} ${item.notes || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [scopedFixedExpenses, isGroupView, opExCompanyFilter, opExCategoryFilter, opExSearch]);
+
+  const fixedExpensesSummary = useMemo(
+    () => computeFixedExpensesSummary(filteredFixedExpenses),
+    [filteredFixedExpenses]
+  );
+
+  const overviewFixedSummary = useMemo(
+    () => computeFixedExpensesSummary(scopedFixedExpenses),
+    [scopedFixedExpenses]
+  );
+
   // Tab 4: Withdrawals
   const filteredWithdrawals = useMemo(
     () =>
@@ -692,6 +756,7 @@ export function FinanceView({
     setEntryDate(presetDate || formatLocalDate(new Date()));
     setEntryStatus(presetType === 'withdrawal' ? 'pending' : 'paid');
     setEntryReason(presetType === 'withdrawal' ? FINANCE_WITHDRAWAL_REASONS[0] : '');
+    setEntryEmployeeId('');
     setEntryResponsiblePerson(
       presetType === 'withdrawal' ? currentUser?.displayName || '' : ''
     );
@@ -713,6 +778,7 @@ export function FinanceView({
     setEntryDate((entry.date || formatLocalDate(new Date())).slice(0, 10));
     setEntryStatus(entry.status);
     setEntryReason(entry.reason || '');
+    setEntryEmployeeId(entry.employeeId || '');
     setEntryResponsiblePerson(entry.responsiblePerson || '');
     setEntryDisbursedAt((entry.disbursedAt || entry.date || formatLocalDate(new Date())).slice(0, 10));
     setEntryClientId(entry.clientId || '');
@@ -756,6 +822,7 @@ export function FinanceView({
         date: entryDate,
         status: entryStatus,
         reason: entryType === 'withdrawal' || entryReason.trim() ? entryReason.trim() || undefined : undefined,
+        employeeId: entryType === 'withdrawal' ? entryEmployeeId || undefined : undefined,
         responsiblePerson:
           entryType === 'withdrawal' || entryResponsiblePerson.trim()
             ? entryResponsiblePerson.trim() || undefined
@@ -845,6 +912,186 @@ export function FinanceView({
       showToast(err instanceof Error ? err.message : 'تعذر اعتماد المراجعة', 'error');
     } finally {
       setIsMarkingReviewed(false);
+    }
+  };
+
+  // ==========================================
+  // HANDLERS: FIXED RECURRING EXPENSES
+  // ==========================================
+  const openCreateFixedExpenseModal = (preset?: { title: string; category: string }) => {
+    const defaultCid = isGroupView
+      ? opExCompanyFilter !== 'all'
+        ? opExCompanyFilter
+        : defaultWriteCompanyId
+      : defaultWriteCompanyId;
+
+    setEditingFixedExpense(null);
+    setFixedCompanyId(defaultCid);
+    setFixedTitle(preset?.title || '');
+    setFixedCategory(preset?.category || 'إيجار');
+    setFixedEntryType('operating_expense');
+    setFixedAmount('');
+    setFixedDueDay('1');
+    setFixedPaymentMethod('تحويل بنكي');
+    setFixedIsActive(true);
+    setFixedNotes('');
+    setIsFixedModalOpen(true);
+  };
+
+  const openEditFixedExpenseModal = (item: FinanceFixedExpense) => {
+    setEditingFixedExpense(item);
+    setFixedCompanyId(item.companyId);
+    setFixedTitle(item.title);
+    setFixedCategory(item.category);
+    setFixedEntryType(item.entryType === 'expense' ? 'expense' : 'operating_expense');
+    setFixedAmount(String(item.amount));
+    setFixedDueDay(String(item.dueDay || 1));
+    setFixedPaymentMethod(item.paymentMethod || 'تحويل بنكي');
+    setFixedIsActive(item.isActive !== false);
+    setFixedNotes(item.notes || '');
+    setIsFixedModalOpen(true);
+  };
+
+  const handleSaveFixedExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentUser) return;
+    const numericAmount = Number(fixedAmount);
+    if (!fixedTitle.trim()) {
+      showToast('يرجى إدخال اسم المصروف الثابت (مثل إيجار المقر)', 'error');
+      return;
+    }
+    if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
+      showToast('يرجى إدخال مبلغ شهري ثابت أكبر من صفر', 'error');
+      return;
+    }
+
+    const parsedDue = Math.min(31, Math.max(1, Math.trunc(Number(fixedDueDay) || 1)));
+    setIsSavingFixed(true);
+    try {
+      if (editingFixedExpense) {
+        await DataService.updateFinanceFixedExpense(
+          editingFixedExpense.id,
+          {
+            title: fixedTitle.trim(),
+            category: fixedCategory.trim() || 'إيجار',
+            entryType: fixedEntryType,
+            amount: numericAmount,
+            currency: FINANCE_PRIMARY_CURRENCY,
+            dueDay: parsedDue,
+            paymentMethod: fixedPaymentMethod.trim() || undefined,
+            isActive: fixedIsActive,
+            notes: fixedNotes.trim() || undefined,
+          },
+          currentUser
+        );
+        showToast('تم تحديث المصروف الثابت بنجاح', 'success');
+      } else {
+        await DataService.createFinanceFixedExpense(
+          {
+            companyId: fixedCompanyId,
+            title: fixedTitle.trim(),
+            category: fixedCategory.trim() || 'إيجار',
+            entryType: fixedEntryType,
+            amount: numericAmount,
+            currency: FINANCE_PRIMARY_CURRENCY,
+            dueDay: parsedDue,
+            paymentMethod: fixedPaymentMethod.trim() || undefined,
+            isActive: fixedIsActive,
+            notes: fixedNotes.trim() || undefined,
+          },
+          currentUser
+        );
+        showToast('تم حفظ المصروف الثابت الشهري بنجاح', 'success');
+      }
+      setIsFixedModalOpen(false);
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر حفظ المصروف الثابت', 'error');
+    } finally {
+      setIsSavingFixed(false);
+    }
+  };
+
+  const handleToggleFixedExpenseActive = async (item: FinanceFixedExpense) => {
+    if (!currentUser) return;
+    setTogglingFixedId(item.id);
+    try {
+      await DataService.updateFinanceFixedExpense(
+        item.id,
+        { isActive: !item.isActive },
+        currentUser
+      );
+      showToast(
+        item.isActive
+          ? `تم إيقاف المصروف الثابت "${item.title}" مؤقتاً`
+          : `تم تفعيل المصروف الثابت "${item.title}"`,
+        'success'
+      );
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تحديث حالة المصروف الثابت', 'error');
+    } finally {
+      setTogglingFixedId(null);
+    }
+  };
+
+  const handleGenerateMonthlyFixedExpenses = async (fixedExpenseIds?: string[]) => {
+    if (!currentUser) return;
+    const targetMonth = fixedGenMonth || getCurrentMonthYM();
+    const targetCid = isGroupView
+      ? opExCompanyFilter !== 'all'
+        ? opExCompanyFilter
+        : null
+      : activeCompanyId;
+
+    setIsGeneratingFixed(true);
+    try {
+      const result = await DataService.generateMonthlyFixedExpenses(
+        targetMonth,
+        targetCid,
+        currentUser,
+        { fixedExpenseIds, defaultStatus: 'pending' }
+      );
+      if (result.createdCount === 0) {
+        showToast(
+          `جميع المصاريف الثابتة النشطة لشهر ${targetMonth} مُولّدة بالفعل`,
+          'info'
+        );
+      } else {
+        showToast(
+          `تم توليد ${result.createdCount} مصروف ثابت لشهر ${targetMonth} (بانتظار الدفع لتُخصم من الرصيد عند السداد)`,
+          'success'
+        );
+        onRefresh();
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر توليد المصاريف الثابتة', 'error');
+    } finally {
+      setIsGeneratingFixed(false);
+    }
+  };
+
+  const handleMarkPendingEntryPaid = async (entry: FinanceEntry) => {
+    if (!currentUser) return;
+    setPayingEntryId(entry.id);
+    try {
+      await DataService.updateFinanceEntry(
+        entry.id,
+        {
+          status: 'paid',
+          disbursedAt: formatLocalDate(new Date()),
+        },
+        currentUser
+      );
+      showToast(
+        `تم سداد "${entry.title}" (${formatFinanceAmount(entry.amount, entry.currency)}) وخصمه من الرصيد المتاح`,
+        'success'
+      );
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تنفيذ سداد المصروف', 'error');
+    } finally {
+      setPayingEntryId(null);
     }
   };
 
@@ -1379,6 +1626,13 @@ export function FinanceView({
           deleteTarget.item.companyId
         );
         showToast('تم حذف سجل الراتب بنجاح', 'success');
+      } else if (deleteTarget.kind === 'fixed_expense') {
+        await DataService.deleteFinanceFixedExpense(
+          deleteTarget.item.id,
+          currentUser,
+          deleteTarget.item.companyId
+        );
+        showToast('تم حذف المصروف الثابت الشهري بنجاح', 'success');
       } else {
         await DataService.deleteFinanceInvoice(
           deleteTarget.item.id,
@@ -1400,6 +1654,9 @@ export function FinanceView({
   const entryModalClients = clients.filter(c => c.companyId === entryCompanyId);
   const entryModalProjects = projects.filter(
     p => p.companyId === entryCompanyId && (!entryClientId || p.clientId === entryClientId)
+  );
+  const entryModalEmployees = employees.filter(
+    emp => isActiveStatus(emp.status) && emp.companyId === entryCompanyId
   );
   const salaryModalEmployees = employees.filter(
     emp => isActiveStatus(emp.status) && emp.companyId === salaryCompanyId
@@ -1471,15 +1728,26 @@ export function FinanceView({
             </Button>
           )}
           {activeTab === 'operating_expenses' && (
-            <Button
-              id="btn-finance-add-opex"
-              size="sm"
-              variant="primary"
-              leftIcon={<Plus className="w-4 h-4" />}
-              onClick={() => openCreateEntryModal('operating_expense', opExCompanyFilter)}
-            >
-              إضافة مصروف تشغيلي
-            </Button>
+            <>
+              <Button
+                id="btn-finance-add-fixed-expense"
+                size="sm"
+                variant="outline"
+                leftIcon={<Repeat className="w-4 h-4 text-emerald-700" />}
+                onClick={() => openCreateFixedExpenseModal()}
+              >
+                إضافة مصروف ثابت (إيجار...)
+              </Button>
+              <Button
+                id="btn-finance-add-opex"
+                size="sm"
+                variant="primary"
+                leftIcon={<Plus className="w-4 h-4" />}
+                onClick={() => openCreateEntryModal('operating_expense', opExCompanyFilter)}
+              >
+                إضافة مصروف تشغيلي
+              </Button>
+            </>
           )}
           {activeTab === 'withdrawals' && (
             <Button
@@ -1587,13 +1855,13 @@ export function FinanceView({
           onClick={() => setActiveTab('operating_expenses')}
         >
           <div>
-            <p className="text-xs font-semibold text-slate-500">المصاريف التشغيلية</p>
+            <p className="text-xs font-semibold text-slate-500">المصاريف التشغيلية والثابتة</p>
             <p className="text-lg font-extrabold text-orange-700 mt-1.5 tabular-nums">
               {formatFinanceAmount(overview.totalOperatingExpense)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              صافي التشغيل: {formatFinanceAmount(overview.operatingNet)} • معلق:{' '}
-              {formatFinanceAmount(overview.pendingOperatingExpense)}
+              معلق: {formatFinanceAmount(overview.pendingOperatingExpense)} • ثابت شهري:{' '}
+              {formatFinanceAmount(overviewFixedSummary.monthlyCommittedTotal)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -1700,7 +1968,7 @@ export function FinanceView({
           }`}
         >
           <TrendingDown className="w-3.5 h-3.5" />
-          <span>المصاريف التشغيلية</span>
+          <span>التشغيلية والثابتة ({scopedFixedExpenses.length})</span>
         </button>
 
         <button
@@ -2010,6 +2278,8 @@ export function FinanceView({
                                 <span className="text-[10px] text-slate-400">
                                   {entry.sourceType === 'salary'
                                     ? 'مربوط بسجل رواتب'
+                                    : entry.sourceType === 'fixed_expense'
+                                    ? 'مصروف ثابت شهري'
                                     : 'مربوط بفاتورة'}
                                 </span>
                               )}
@@ -2061,6 +2331,19 @@ export function FinanceView({
                                     <span>صرف فعلي</span>
                                   </button>
                                 )}
+                                {entry.type !== 'withdrawal' &&
+                                  entry.type !== 'income' &&
+                                  entry.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={payingEntryId === entry.id}
+                                      onClick={() => handleMarkPendingEntryPaid(entry)}
+                                      className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      <span>دفع</span>
+                                    </button>
+                                  )}
                                 <button
                                   type="button"
                                   title="مراجعة التفاصيل"
@@ -2439,7 +2722,7 @@ export function FinanceView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 3: OPERATING EXPENSES (المصاريف التشغيلية)                      */}
+      {/* TAB 3: OPERATING & FIXED EXPENSES (المصاريف التشغيلية والثابتة)     */}
       {/* ================================================================== */}
       {activeTab === 'operating_expenses' && (
         <div className="space-y-4">
@@ -2450,7 +2733,7 @@ export function FinanceView({
                 type="text"
                 value={opExSearch}
                 onChange={e => setOpExSearch(e.target.value)}
-                placeholder="بحث في المصاريف التشغيلية..."
+                placeholder="بحث في المصاريف التشغيلية والثابتة..."
                 className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#22C55E] focus:outline-none"
               />
             </div>
@@ -2502,8 +2785,8 @@ export function FinanceView({
             </select>
           </Card>
 
-          {/* Operating Expense Summary & Classification */}
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+          {/* Operating & Fixed Expense Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             <Card className="p-4">
               <p className="text-[11px] font-semibold text-slate-500">
                 المصاريف التشغيلية المنفذة (المخصومة)
@@ -2519,6 +2802,14 @@ export function FinanceView({
               </p>
             </Card>
             <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                التزام المصاريف الثابتة الشهرية ({fixedExpensesSummary.activeCount} نشط)
+              </p>
+              <p className="text-base font-extrabold text-emerald-700 mt-1 tabular-nums">
+                {formatFinanceAmount(fixedExpensesSummary.monthlyCommittedTotal)}
+              </p>
+            </Card>
+            <Card className="p-4">
               <p className="text-[11px] font-semibold text-slate-500">أعلى التصنيفات التشغيلية</p>
               <p className="text-xs font-bold text-slate-800 mt-1.5 truncate">
                 {opExCategoryTotals.length > 0
@@ -2531,11 +2822,317 @@ export function FinanceView({
             </Card>
           </div>
 
+          {/* Fixed Monthly Recurring Expenses Directory (الإيجار، المرافق، الاشتراكات...) */}
+          <Card className="p-4 space-y-3">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+                  <Repeat className="w-4 h-4 text-emerald-600" />
+                  <span>
+                    المصاريف الثابتة الشهرية — الإيجار والمرافق والاشتراكات ({filteredFixedExpenses.length})
+                  </span>
+                </h3>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  سجل البنود الشهرية المتكررة مرة واحدة ثم ولّد مستحقات كل شهر بضغطة زر دون تكرار، وتُخصم من الرصيد عند السداد الفعلي.
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="month"
+                  aria-label="شهر توليد المصاريف الثابتة"
+                  value={fixedGenMonth}
+                  onChange={e => setFixedGenMonth(e.target.value)}
+                  className="px-3.5 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+                />
+                <Button
+                  id="btn-finance-generate-fixed-expenses"
+                  size="sm"
+                  variant="outline"
+                  isLoading={isGeneratingFixed}
+                  disabled={fixedExpensesSummary.activeCount === 0}
+                  leftIcon={<Sparkles className="w-3.5 h-3.5 text-emerald-600" />}
+                  onClick={() => handleGenerateMonthlyFixedExpenses()}
+                >
+                  توليد مصاريف شهر {fixedGenMonth || getCurrentMonthYM()}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<Plus className="w-3.5 h-3.5" />}
+                  onClick={() => openCreateFixedExpenseModal()}
+                >
+                  إضافة مصروف ثابت
+                </Button>
+              </div>
+            </div>
+
+            {filteredFixedExpenses.length === 0 ? (
+              <div className="rounded-2xl bg-slate-50/80 border border-dashed border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <p className="text-xs text-slate-500">
+                  لا توجد مصاريف ثابتة مسجلة بعد (مثل: إيجار المقر، فاتورة الإنترنت، اشتراكات البرامج).
+                </p>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCreateFixedExpenseModal({ title: 'إيجار المقر', category: 'إيجار' })
+                    }
+                    className="px-3 py-1.5 rounded-full bg-white border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                  >
+                    + إيجار المقر
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openCreateFixedExpenseModal({
+                        title: 'اشتراك الإنترنت والاتصالات',
+                        category: 'إنترنت واتصالات',
+                      })
+                    }
+                    className="px-3 py-1.5 rounded-full bg-white border border-slate-200 hover:border-emerald-300 text-xs font-semibold text-slate-700 cursor-pointer transition-colors"
+                  >
+                    + إنترنت واتصالات
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto rounded-xl border border-slate-200/80">
+                  <table className="w-full text-xs text-right">
+                    <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                      <tr>
+                        <th className="py-2.5 px-3 font-bold">المصروف الثابت</th>
+                        <th className="py-2.5 px-3 font-bold">الشركة</th>
+                        <th className="py-2.5 px-3 font-bold">التصنيف والنوع</th>
+                        <th className="py-2.5 px-3 font-bold">المبلغ الشهري</th>
+                        <th className="py-2.5 px-3 font-bold">الاستحقاق</th>
+                        <th className="py-2.5 px-3 font-bold">حالة شهر {fixedGenMonth}</th>
+                        <th className="py-2.5 px-3 font-bold">التفعيل</th>
+                        <th className="py-2.5 px-3 font-bold text-center">الإجراءات</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {filteredFixedExpenses.map(item => {
+                        const existingForMonth = findExistingGeneratedFixedExpenseEntry(
+                          scopedEntries,
+                          item.id,
+                          fixedGenMonth || getCurrentMonthYM()
+                        );
+                        return (
+                          <tr key={item.id} className="hover:bg-slate-50/70 transition-colors">
+                            <td className="py-2.5 px-3">
+                              <div className="font-bold text-slate-900">{item.title}</div>
+                              {item.notes && (
+                                <div className="text-[11px] text-slate-400 truncate max-w-[220px]">
+                                  {item.notes}
+                                </div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-700 font-semibold">
+                              {companyMap[item.companyId]?.name || item.companyId}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="inline-flex px-2.5 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[11px] font-bold">
+                                {item.category}
+                              </span>
+                              <div className="text-[10px] text-slate-400 mt-0.5">
+                                {item.entryType === 'expense' ? 'مصروف عام' : 'مصروف تشغيلي'}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-extrabold text-slate-900 tabular-nums whitespace-nowrap">
+                              {formatFinanceAmount(item.amount, item.currency)}
+                            </td>
+                            <td className="py-2.5 px-3 text-slate-600 tabular-nums whitespace-nowrap">
+                              يوم {item.dueDay} من كل شهر
+                            </td>
+                            <td className="py-2.5 px-3">
+                              {existingForMonth ? (
+                                <div className="flex items-center gap-1.5">
+                                  <span
+                                    className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                                      existingForMonth.status === 'paid'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : 'bg-amber-50 text-amber-700'
+                                    }`}
+                                  >
+                                    {existingForMonth.status === 'paid'
+                                      ? 'مُولد ومدفوع'
+                                      : 'مُولد (قيد الدفع)'}
+                                  </span>
+                                  {existingForMonth.status === 'pending' && (
+                                    <button
+                                      type="button"
+                                      disabled={payingEntryId === existingForMonth.id}
+                                      onClick={() => handleMarkPendingEntryPaid(existingForMonth)}
+                                      className="px-2 py-0.5 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold cursor-pointer"
+                                    >
+                                      سداد الآن
+                                    </button>
+                                  )}
+                                </div>
+                              ) : item.isActive ? (
+                                <button
+                                  type="button"
+                                  disabled={isGeneratingFixed}
+                                  onClick={() => handleGenerateMonthlyFixedExpenses([item.id])}
+                                  className="px-2.5 py-0.5 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold cursor-pointer"
+                                >
+                                  توليد للشهر
+                                </button>
+                              ) : (
+                                <span className="text-[11px] text-slate-400">متوقف</span>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <button
+                                type="button"
+                                disabled={togglingFixedId === item.id}
+                                onClick={() => handleToggleFixedExpenseActive(item)}
+                                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-bold cursor-pointer transition-colors ${
+                                  item.isActive
+                                    ? 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100'
+                                    : 'bg-slate-100 text-slate-500 hover:bg-slate-200'
+                                }`}
+                              >
+                                {item.isActive ? (
+                                  <>
+                                    <PlayCircle className="w-3 h-3" />
+                                    <span>نشط</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <PauseCircle className="w-3 h-3" />
+                                    <span>متوقف</span>
+                                  </>
+                                )}
+                              </button>
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  type="button"
+                                  title="تعديل المصروف الثابت"
+                                  onClick={() => openEditFixedExpenseModal(item)}
+                                  className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                                >
+                                  <Edit2 className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  title="حذف المصروف الثابت"
+                                  onClick={() =>
+                                    setDeleteTarget({ kind: 'fixed_expense', item })
+                                  }
+                                  className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="grid grid-cols-1 gap-2.5 md:hidden">
+                  {filteredFixedExpenses.map(item => {
+                    const existingForMonth = findExistingGeneratedFixedExpenseEntry(
+                      scopedEntries,
+                      item.id,
+                      fixedGenMonth || getCurrentMonthYM()
+                    );
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl border border-slate-200/80 p-3.5 bg-slate-50/40 space-y-2"
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div>
+                            <p className="text-xs font-bold text-slate-900">{item.title}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {companyMap[item.companyId]?.name || item.companyId} • {item.category}{' '}
+                              • يوم {item.dueDay}
+                            </p>
+                          </div>
+                          <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                            {formatFinanceAmount(item.amount, item.currency)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-between gap-1.5 pt-2 border-t border-slate-200/70">
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={togglingFixedId === item.id}
+                              onClick={() => handleToggleFixedExpenseActive(item)}
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-bold cursor-pointer ${
+                                item.isActive
+                                  ? 'bg-emerald-50 text-emerald-700'
+                                  : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              {item.isActive ? 'نشط' : 'متوقف'}
+                            </button>
+                            {existingForMonth ? (
+                              existingForMonth.status === 'pending' ? (
+                                <Button
+                                  size="sm"
+                                  variant="primary"
+                                  isLoading={payingEntryId === existingForMonth.id}
+                                  onClick={() => handleMarkPendingEntryPaid(existingForMonth)}
+                                >
+                                  سداد الآن
+                                </Button>
+                              ) : (
+                                <span className="text-[10px] font-bold text-emerald-700">
+                                  مدفوع للشهر
+                                </span>
+                              )
+                            ) : (
+                              item.isActive && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={isGeneratingFixed}
+                                  onClick={() => handleGenerateMonthlyFixedExpenses([item.id])}
+                                >
+                                  توليد
+                                </Button>
+                              )
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1">
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => openEditFixedExpenseModal(item)}
+                            >
+                              تعديل
+                            </Button>
+                            <Button
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => setDeleteTarget({ kind: 'fixed_expense', item })}
+                            >
+                              حذف
+                            </Button>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </Card>
+
           {filteredOpEx.length === 0 ? (
             <EmptyState
               icon={<TrendingDown className="w-6 h-6" />}
               title="لا توجد مصاريف تشغيلية مطابقة"
-              description="سجل وصنّف المصاريف التشغيلية ليتم خصمها تلقائياً من الإيرادات ومراجعتها."
+              description="سجل وصنّف المصاريف التشغيلية أو ولّد المصاريف الثابتة الشهرية ليتم خصمها من الإيرادات عند السداد."
               action={
                 <Button
                   size="sm"
@@ -2577,7 +3174,14 @@ export function FinanceView({
                             {entry.category}
                           </span>
                         </td>
-                        <td className="py-3 px-4 font-bold text-slate-900">{entry.title}</td>
+                        <td className="py-3 px-4">
+                          <div className="font-bold text-slate-900">{entry.title}</div>
+                          {entry.sourceType === 'fixed_expense' && (
+                            <span className="text-[10px] text-emerald-700 font-semibold">
+                              مصروف ثابت شهري
+                            </span>
+                          )}
+                        </td>
                         <td className="py-3 px-4 font-extrabold text-orange-700 tabular-nums">
                           {formatFinanceAmount(entry.amount, entry.currency)}
                         </td>
@@ -2610,6 +3214,17 @@ export function FinanceView({
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center justify-center gap-1">
+                            {entry.status === 'pending' && (
+                              <button
+                                type="button"
+                                disabled={payingEntryId === entry.id}
+                                onClick={() => handleMarkPendingEntryPaid(entry)}
+                                className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>دفع</span>
+                              </button>
+                            )}
                             <button
                               type="button"
                               title="مراجعة التفاصيل"
@@ -2775,7 +3390,18 @@ export function FinanceView({
                         <td className="py-3 px-4 font-bold text-slate-900">{entry.title}</td>
                         <td className="py-3 px-4 text-slate-700">{entry.reason || entry.category || '—'}</td>
                         <td className="py-3 px-4 font-semibold text-slate-800">
-                          {entry.responsiblePerson || '—'}
+                          {entry.employeeId && onOpenEmployeeFinance ? (
+                            <button
+                              type="button"
+                              onClick={() => onOpenEmployeeFinance(entry.employeeId!)}
+                              className="text-[#15803D] hover:underline font-bold cursor-pointer"
+                              title="فتح التقرير المالي للموظف"
+                            >
+                              {entry.responsiblePerson || 'موظف مرتبط'}
+                            </button>
+                          ) : (
+                            entry.responsiblePerson || '—'
+                          )}
                         </td>
                         <td className="py-3 px-4 font-extrabold text-purple-700 tabular-nums">
                           {formatFinanceAmount(entry.amount, entry.currency)}
@@ -3011,14 +3637,27 @@ export function FinanceView({
                             {profile?.notes || '—'}
                           </td>
                           <td className="py-2.5 px-3 text-center">
-                            <button
-                              type="button"
-                              onClick={() => openProfileModalForEmployee(emp)}
-                              className="px-3 py-1 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>{profile ? 'تغيير الراتب' : 'تعيين راتب'}</span>
-                            </button>
+                            <div className="flex items-center justify-center gap-1.5">
+                              {onOpenEmployeeFinance && (
+                                <button
+                                  type="button"
+                                  onClick={() => onOpenEmployeeFinance(emp.id)}
+                                  className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                                  title="عرض التقرير المالي المفصل للموظف"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>التقرير</span>
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => openProfileModalForEmployee(emp)}
+                                className="px-3 py-1 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer transition-colors"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                                <span>{profile ? 'تغيير الراتب' : 'تعيين راتب'}</span>
+                              </button>
+                            </div>
                           </td>
                         </tr>
                       );
@@ -3092,6 +3731,17 @@ export function FinanceView({
                           </td>
                           <td className="py-3 px-4">
                             <div className="flex items-center justify-center gap-1.5">
+                              {onOpenEmployeeFinance && (
+                                <button
+                                  type="button"
+                                  title="التقرير المالي للموظف"
+                                  onClick={() => onOpenEmployeeFinance(sal.employeeId)}
+                                  className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                >
+                                  <FileText className="w-3 h-3" />
+                                  <span>التقرير</span>
+                                </button>
+                              )}
                               {sal.status === 'pending' && (
                                 <button
                                   type="button"
@@ -3155,6 +3805,15 @@ export function FinanceView({
                         {getSalaryStatusLabel(sal.status)}
                       </span>
                       <div className="flex items-center gap-1.5">
+                        {onOpenEmployeeFinance && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            onClick={() => onOpenEmployeeFinance(sal.employeeId)}
+                          >
+                            التقرير
+                          </Button>
+                        )}
                         {sal.status === 'pending' && (
                           <Button
                             size="sm"
@@ -3613,6 +4272,7 @@ export function FinanceView({
                 setEntryCompanyId(e.target.value);
                 setEntryClientId('');
                 setEntryProjectId('');
+                setEntryEmployeeId('');
               }}
               options={subsidiaryOptions}
             />
@@ -3680,6 +4340,31 @@ export function FinanceView({
 
           {entryType === 'withdrawal' && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-2xl bg-purple-50/70 border border-purple-200/80 p-3.5">
+              <div className="sm:col-span-2">
+                <Select
+                  label="ربط بموظف (للتقرير المالي — اختياري)"
+                  value={entryEmployeeId}
+                  onChange={e => {
+                    const nextEmpId = e.target.value;
+                    setEntryEmployeeId(nextEmpId);
+                    if (nextEmpId) {
+                      const matched = employees.find(u => u.id === nextEmpId);
+                      if (matched) {
+                        setEntryResponsiblePerson(
+                          matched.displayName || matched.fullName || matched.email
+                        );
+                      }
+                    }
+                  }}
+                  options={[
+                    { label: '— غير مرتبط بموظف محدد —', value: '' },
+                    ...entryModalEmployees.map(emp => ({
+                      label: `${emp.displayName || emp.fullName || emp.email}${emp.department ? ` (${emp.department})` : ''}`,
+                      value: emp.id,
+                    })),
+                  ]}
+                />
+              </div>
               <div>
                 <Input
                   label="سبب المسحوب *"
@@ -4533,6 +5218,147 @@ export function FinanceView({
       </Modal>
 
       {/* ================================================================== */}
+      {/* MODAL: ADD / EDIT FIXED RECURRING EXPENSE                          */}
+      {/* ================================================================== */}
+      <Modal
+        isOpen={isFixedModalOpen}
+        onClose={() => setIsFixedModalOpen(false)}
+        title={editingFixedExpense ? 'تعديل مصروف ثابت شهري' : 'إضافة مصروف ثابت شهري'}
+        subtitle="مثل: إيجار المقر، فاتورة الإنترنت، الكهرباء والمياه، اشتراكات البرامج (جنيه مصري)"
+        maxWidth="lg"
+      >
+        <form onSubmit={handleSaveFixedExpense} className="space-y-4" dir="rtl">
+          {!editingFixedExpense && (
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-semibold text-slate-500">اختصارات سريعة:</p>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { title: 'إيجار المقر', category: 'إيجار' },
+                  { title: 'اشتراك الإنترنت والاتصالات', category: 'إنترنت واتصالات' },
+                  { title: 'كهرباء ومياه ومرافق', category: 'تشغيل ومرافق' },
+                  { title: 'اشتراكات البرامج والأدوات', category: 'اشتراكات وبرامج' },
+                  { title: 'صيانة ونظافة المقر', category: 'صيانة' },
+                ].map(preset => (
+                  <button
+                    key={preset.title}
+                    type="button"
+                    onClick={() => {
+                      setFixedTitle(preset.title);
+                      setFixedCategory(preset.category);
+                    }}
+                    className="px-2.5 py-1 rounded-full bg-slate-100 hover:bg-[#E8F8EE] hover:text-[#15803D] text-slate-700 text-[11px] font-semibold cursor-pointer transition-colors"
+                  >
+                    {preset.title}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Select
+              label="الشركة التابعة *"
+              disabled={Boolean(editingFixedExpense)}
+              value={fixedCompanyId}
+              onChange={e => setFixedCompanyId(e.target.value)}
+              options={subsidiaryOptions}
+            />
+
+            <Select
+              label="النوع المحاسبي *"
+              value={fixedEntryType}
+              onChange={e => setFixedEntryType(e.target.value as FinanceFixedExpenseEntryType)}
+              options={[
+                { label: 'مصروف تشغيلي (يُدرج ضمن التشغيلية)', value: 'operating_expense' },
+                { label: 'مصروف عام', value: 'expense' },
+              ]}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Input
+              label="اسم المصروف الثابت *"
+              required
+              value={fixedTitle}
+              onChange={e => setFixedTitle(e.target.value)}
+              placeholder="مثال: إيجار المقر الإداري"
+            />
+            <div>
+              <Input
+                label="التصنيف *"
+                required
+                list="finance-fixed-expense-categories"
+                value={fixedCategory}
+                onChange={e => setFixedCategory(e.target.value)}
+                placeholder="إيجار، مرافق، اشتراكات..."
+              />
+              <datalist id="finance-fixed-expense-categories">
+                {FINANCE_FIXED_EXPENSE_CATEGORIES.map(cat => (
+                  <option key={cat} value={cat} />
+                ))}
+              </datalist>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <Input
+              label="المبلغ الشهري (ج.م) *"
+              type="number"
+              min="0.01"
+              step="0.01"
+              required
+              value={fixedAmount}
+              onChange={e => setFixedAmount(e.target.value)}
+              placeholder="0.00"
+            />
+            <Input
+              label="يوم الاستحقاق الشهري (1-31) *"
+              type="number"
+              min="1"
+              max="31"
+              step="1"
+              required
+              value={fixedDueDay}
+              onChange={e => setFixedDueDay(e.target.value)}
+            />
+            <Select
+              label="طريقة الدفع الافتراضية"
+              value={fixedPaymentMethod}
+              onChange={e => setFixedPaymentMethod(e.target.value)}
+              options={FINANCE_PAYMENT_METHODS.map(m => ({ label: m, value: m }))}
+            />
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={fixedIsActive}
+              onChange={e => setFixedIsActive(e.target.checked)}
+              className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
+            />
+            <span>مصروف ثابت نشط (يُدرج تلقائياً عند توليد مصاريف الشهر)</span>
+          </label>
+
+          <Textarea
+            label="ملاحظات وتفاصيل العقد / الحساب"
+            rows={2}
+            value={fixedNotes}
+            onChange={e => setFixedNotes(e.target.value)}
+            placeholder="مثال: اسم المالك، رقم العداد، أو تاريخ انتهاء العقد..."
+          />
+
+          <div className="flex items-center justify-end gap-2 pt-2">
+            <Button type="button" variant="outline" size="sm" onClick={() => setIsFixedModalOpen(false)}>
+              إلغاء
+            </Button>
+            <Button type="submit" variant="primary" size="sm" isLoading={isSavingFixed}>
+              {editingFixedExpense ? 'حفظ التعديلات' : 'حفظ المصروف الثابت'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
+
+      {/* ================================================================== */}
       {/* MODAL: DELETE CONFIRMATION                                         */}
       {/* ================================================================== */}
       <Modal
@@ -4553,6 +5379,8 @@ export function FinanceView({
                   `هل أنت متأكد من حذف سجل راتب "${deleteTarget.item.employeeName}" (${deleteTarget.item.month})؟ سيتم حذف أي قيد مصروف مرتبط به أيضاً.`}
                 {deleteTarget.kind === 'invoice' &&
                   `هل أنت متأكد من حذف الفاتورة "${deleteTarget.item.invoiceNumber}"؟ سيتم حذف أي قيد مرتبط بها أيضاً.`}
+                {deleteTarget.kind === 'fixed_expense' &&
+                  `هل أنت متأكد من حذف المصروف الثابت "${deleteTarget.item.title}"؟ ستظل المصاريف المسددة سابقاً في السجل المالي كما هي.`}
               </p>
             </div>
 

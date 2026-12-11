@@ -12,21 +12,11 @@ import {
   suggestNextInvoiceNumber,
   monthKeyOf,
   dayKeyOf,
-  computeFinanceSummary,
-  computeUnifiedFinanceSummary,
-  computeFinanceReportByDay,
-  computeFinanceReportByMonth,
-  computeFinanceReportByCompany,
-  invoiceDeadline,
 } from '../../src/utils/finance';
 import type {
   FinanceEntry,
   FinanceInvoice,
   FinanceSalary,
-  DailyRevenue,
-  OperatingExpense,
-  FinanceExpense,
-  InvoiceRecord,
 } from '../../src/types';
 
 test('computeSalaryNet computes base + bonus - deductions and clamps at zero', () => {
@@ -521,116 +511,317 @@ test('sanitizeExcelSheetName strips invalid Excel characters and caps at 31 char
   assert.equal(/[\\/*?:[\]]/.test(sanitized), false);
 });
 
-test('new finance summary accumulates Cairo days and deducts monthly streams without clamping net', () => {
-  const revenues: DailyRevenue[] = [
-    { id: 'r1', companyId: 'lumere', date: '2026-03-31', amount: 25000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-04-01T00:00:00Z', updatedAt: '2026-04-01T00:00:00Z' },
-    { id: 'r2', companyId: 'lumere', date: '2026-03-30', amount: 10000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-03-30T00:00:00Z', updatedAt: '2026-03-30T00:00:00Z' },
-  ];
-  const operating: OperatingExpense[] = [
-    { id: 'o1', companyId: 'lumere', label: 'إيجار', amount: 8000, cadence: 'monthly', activeFrom: '2026-01', activeTo: '2026-12', createdBy: 'sa', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-    { id: 'o2', companyId: 'lumere', label: 'غير نشط', amount: 5000, cadence: 'monthly', activeFrom: '2026-04', createdBy: 'sa', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-  ];
-  const expenses: FinanceExpense[] = [
-    { id: 'e1', companyId: 'lumere', category: 'صيانة', amount: 3000, date: '2026-03-31T20:00:00Z', createdBy: 'sa', createdAt: '2026-03-31T20:00:00Z', updatedAt: '2026-03-31T20:00:00Z' },
-  ];
-  const summary = computeFinanceSummary({
-    revenues,
-    salaries: [{ month: '2026-03', netSalary: 96000 }],
-    operating,
-    expenses,
-    month: '2026-03',
-  });
-  assert.equal(summary.revenue, 35000);
-  assert.equal(summary.operating, 8000);
-  assert.equal(summary.expenses, 3000);
-  assert.equal(summary.deductions, 107000);
-  assert.equal(summary.net, -72000);
-});
-
 test('Cairo date keys preserve 23:30 on 31 March', () => {
   const cairo = new Date('2026-03-31T20:30:00Z');
   assert.equal(monthKeyOf(cairo), '2026-03');
   assert.equal(dayKeyOf(cairo), '2026-03-31');
 });
 
-test('invoiceDeadline calculates paid and unpaid Cairo deadlines', () => {
-  const base: InvoiceRecord = {
-    id: 'i1', companyId: 'lumere', direction: 'issued', number: 'S-1',
-    partyId: 'c1', partyName: 'عميل', issueDate: '2026-03-01',
-    dueDate: '2026-03-20', amount: 1000, currency: 'EGP', state: 'unpaid',
-    createdBy: 'sa', createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z',
+test('matchesEmployeeWithdrawal and computeEmployeeFinanceReport aggregate salary, bonus, deductions, and withdrawals accurately', async () => {
+  const { computeEmployeeFinanceReport, matchesEmployeeWithdrawal } = await import('../../src/utils/finance');
+  const employee = {
+    id: 'emp-1',
+    uid: 'uid-emp-1',
+    companyId: 'lumere',
+    email: 'sara@lumere.com',
+    displayName: 'سارة علي',
+    fullName: 'سارة علي حسن',
+    role: 'EMPLOYEE' as const,
+    department: 'التصميم',
+    position: 'مصممة أولى',
+    status: 'active' as const,
+    joinedDate: '2026-01-01',
   };
-  const today = new Date('2026-03-16T12:00:00Z');
-  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-12' }, today).days, -4);
-  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-19' }, today).days, 3);
-  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-16' }, today).label, 'آخر يوم');
-  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-03-22' }, today).label, 'متبقي 6 أيام');
-  assert.equal(invoiceDeadline({ ...base, dueDate: '2026-04-15' }, today).label, 'متبقي 30 يومًا');
-  assert.equal(invoiceDeadline({ ...base, state: 'paid' }, today).tone, 'paid');
-});
 
-test('computeUnifiedFinanceSummary separates realized vs due amounts, deducts withdrawals only when paid, and prevents double counting', () => {
-  const revenues: DailyRevenue[] = [
-    { id: 'r1', companyId: 'lumere', date: '2026-03-10', amount: 30000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-03-10T09:00:00Z', updatedAt: '2026-03-10T09:00:00Z' },
-    { id: 'r2', companyId: 'lumere', date: '2026-03-15', amount: 20000, currency: 'EGP', createdBy: 'sa', createdAt: '2026-03-15T09:00:00Z', updatedAt: '2026-03-15T09:00:00Z' },
-  ];
-  const operatingExpenses: OperatingExpense[] = [
-    { id: 'op1', companyId: 'lumere', label: 'إيجار', amount: 10000, cadence: 'monthly', activeFrom: '2026-01', createdBy: 'sa', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' },
-  ];
-  const expenses: FinanceExpense[] = [
-    { id: 'ex1', companyId: 'lumere', category: 'صيانة', amount: 2000, date: '2026-03-12T10:00:00Z', createdBy: 'sa', createdAt: '2026-03-12T10:00:00Z', updatedAt: '2026-03-12T10:00:00Z' },
-  ];
   const salaries: FinanceSalary[] = [
-    { id: 's1', companyId: 'lumere', employeeId: 'u1', employeeName: 'موظف 1', month: '2026-03', baseSalary: 8000, bonus: 0, deductions: 0, netSalary: 8000, currency: 'EGP', status: 'paid', createdBy: 'sa', createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
-    { id: 's2', companyId: 'lumere', employeeId: 'u2', employeeName: 'موظف 2', month: '2026-03', baseSalary: 5000, bonus: 0, deductions: 0, netSalary: 5000, currency: 'EGP', status: 'pending', createdBy: 'sa', createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
-  ];
-  const entries: FinanceEntry[] = [
-    // Linked salary entry must NOT be double-counted
-    { id: 'e-sal', companyId: 'lumere', type: 'expense', category: 'رواتب', title: 'راتب موظف 1', amount: 8000, currency: 'EGP', date: '2026-03-01', status: 'paid', sourceType: 'salary', sourceId: 's1', createdBy: 'sa', createdAt: '2026-03-01T00:00:00Z', updatedAt: '2026-03-01T00:00:00Z' },
-    // Paid withdrawal -> deducted from realized balance
-    { id: 'w-paid', companyId: 'lumere', type: 'withdrawal', category: 'أحمد', title: 'مسحوب شخصي', amount: 4000, currency: 'EGP', date: '2026-03-14', status: 'paid', createdBy: 'sa', createdAt: '2026-03-14T00:00:00Z', updatedAt: '2026-03-14T00:00:00Z' },
-    // Pending withdrawal -> NOT deducted from realized balance
-    { id: 'w-pend', companyId: 'lumere', type: 'withdrawal', category: 'سارة', title: 'طلب سحب معلق', amount: 3000, currency: 'EGP', date: '2026-03-15', status: 'pending', createdBy: 'sa', createdAt: '2026-03-15T00:00:00Z', updatedAt: '2026-03-15T00:00:00Z' },
-  ];
-  const invoices: FinanceInvoice[] = [
-    { id: 'inv-out-unpaid', companyId: 'lumere', direction: 'issued', invoiceNumber: 'INV-1', clientId: 'c1', clientName: 'عميل أ', issueDate: '2026-03-05', dueDate: '2026-03-20', items: [{ description: 'خدمة', quantity: 1, unitPrice: 15000 }], subtotal: 15000, taxPercent: 0, total: 15000, amountPaid: 0, currency: 'EGP', status: 'sent', createdBy: 'sa', createdAt: '2026-03-05T00:00:00Z', updatedAt: '2026-03-05T00:00:00Z' },
-    { id: 'inv-in-unpaid', companyId: 'lumere', direction: 'received', invoiceNumber: 'SUP-1', clientId: '', clientName: 'مورد أ', issueDate: '2026-03-06', dueDate: '2026-03-25', items: [{ description: 'توريد', quantity: 1, unitPrice: 6000 }], subtotal: 6000, taxPercent: 0, total: 6000, amountPaid: 0, currency: 'EGP', status: 'sent', createdBy: 'sa', createdAt: '2026-03-06T00:00:00Z', updatedAt: '2026-03-06T00:00:00Z' },
+    {
+      id: 'sal-feb',
+      companyId: 'lumere',
+      employeeId: 'emp-1',
+      employeeName: 'سارة علي',
+      month: '2026-02',
+      baseSalary: 9000,
+      bonus: 1500,
+      deductions: 300,
+      netSalary: 10200,
+      currency: 'EGP',
+      status: 'paid',
+      paidAt: '2026-02-28',
+      notes: 'بونص حملة فبراير',
+      createdBy: 'sa',
+      createdAt: '2026-02-01T00:00:00Z',
+      updatedAt: '2026-02-28T00:00:00Z',
+    },
+    {
+      id: 'sal-mar',
+      companyId: 'lumere',
+      employeeId: 'emp-1',
+      employeeName: 'سارة علي',
+      month: '2026-03',
+      baseSalary: 10000,
+      bonus: 500,
+      deductions: 0,
+      netSalary: 10500,
+      currency: 'EGP',
+      status: 'pending',
+      createdBy: 'sa',
+      createdAt: '2026-03-01T00:00:00Z',
+      updatedAt: '2026-03-01T00:00:00Z',
+    },
+    {
+      id: 'sal-other-emp',
+      companyId: 'lumere',
+      employeeId: 'emp-2',
+      employeeName: 'موظف آخر',
+      month: '2026-03',
+      baseSalary: 7000,
+      bonus: 0,
+      deductions: 0,
+      netSalary: 7000,
+      currency: 'EGP',
+      status: 'paid',
+      createdBy: 'sa',
+      createdAt: '2026-03-01T00:00:00Z',
+      updatedAt: '2026-03-01T00:00:00Z',
+    },
   ];
 
-  const summary = computeUnifiedFinanceSummary({
-    revenues,
-    operatingExpenses,
-    expenses,
-    entries,
+  const entries: FinanceEntry[] = [
+    {
+      id: 'wd-id-paid',
+      companyId: 'lumere',
+      type: 'withdrawal',
+      category: 'سلفة موظف',
+      title: 'سلفة منتصف الشهر',
+      reason: 'سلفة راتب',
+      employeeId: 'emp-1',
+      responsiblePerson: 'سارة علي',
+      amount: 2000,
+      currency: 'EGP',
+      date: '2026-02-15',
+      status: 'paid',
+      disbursedAt: '2026-02-15',
+      createdBy: 'sa',
+      createdAt: '2026-02-15T00:00:00Z',
+      updatedAt: '2026-02-15T00:00:00Z',
+    },
+    {
+      id: 'wd-legacy-pending',
+      companyId: 'lumere',
+      type: 'withdrawal',
+      category: 'سلفة موظف',
+      title: 'طلب سلفة مارس',
+      reason: 'طارئ',
+      responsiblePerson: 'سارة علي',
+      amount: 1000,
+      currency: 'EGP',
+      date: '2026-03-10',
+      status: 'pending',
+      createdBy: 'sa',
+      createdAt: '2026-03-10T00:00:00Z',
+      updatedAt: '2026-03-10T00:00:00Z',
+    },
+    {
+      id: 'wd-cancelled',
+      companyId: 'lumere',
+      type: 'withdrawal',
+      category: 'سلفة موظف',
+      title: 'سلفة ملغاة',
+      employeeId: 'emp-1',
+      amount: 5000,
+      currency: 'EGP',
+      date: '2026-03-11',
+      status: 'cancelled',
+      createdBy: 'sa',
+      createdAt: '2026-03-11T00:00:00Z',
+      updatedAt: '2026-03-11T00:00:00Z',
+    },
+    {
+      id: 'wd-other-company',
+      companyId: 'ordark',
+      type: 'withdrawal',
+      category: 'سلفة موظف',
+      title: 'سحب شركة أخرى بنفس الاسم',
+      responsiblePerson: 'سارة علي',
+      amount: 3000,
+      currency: 'EGP',
+      date: '2026-02-20',
+      status: 'paid',
+      createdBy: 'sa',
+      createdAt: '2026-02-20T00:00:00Z',
+      updatedAt: '2026-02-20T00:00:00Z',
+    },
+    {
+      id: 'exp-salary-sync',
+      companyId: 'lumere',
+      type: 'expense',
+      category: 'رواتب',
+      title: 'صرف راتب سارة',
+      amount: 10200,
+      currency: 'EGP',
+      date: '2026-02-28',
+      status: 'paid',
+      sourceType: 'salary',
+      sourceId: 'sal-feb',
+      createdBy: 'sa',
+      createdAt: '2026-02-28T00:00:00Z',
+      updatedAt: '2026-02-28T00:00:00Z',
+    },
+  ];
+
+  assert.equal(matchesEmployeeWithdrawal(entries[0], employee), true);
+  assert.equal(matchesEmployeeWithdrawal(entries[1], employee), true);
+  assert.equal(matchesEmployeeWithdrawal(entries[2], employee), false);
+  assert.equal(matchesEmployeeWithdrawal(entries[3], employee), false);
+  assert.equal(matchesEmployeeWithdrawal(entries[4], employee), false);
+
+  const report = computeEmployeeFinanceReport({
+    employee,
+    salaryProfile: {
+      id: 'prof-1',
+      companyId: 'lumere',
+      employeeId: 'emp-1',
+      employeeName: 'سارة علي',
+      baseSalary: 10000,
+      currency: 'EGP',
+      createdBy: 'sa',
+      createdAt: '2026-03-01T00:00:00Z',
+      updatedAt: '2026-03-01T00:00:00Z',
+    },
     salaries,
-    invoices,
-    month: '2026-03',
-    todayKey: '2026-03-15',
+    entries,
   });
 
-  assert.equal(summary.dailyRevenueToday, 20000);
-  assert.equal(summary.monthlyRevenue, 50000);
-  assert.equal(summary.paidSalaries, 8000);
-  assert.equal(summary.pendingSalaries, 5000);
-  assert.equal(summary.totalOperatingExpenses, 12000); // 10000 + 2000 (linked salary skipped)
-  assert.equal(summary.paidWithdrawals, 4000);
-  assert.equal(summary.pendingWithdrawals, 3000);
-  assert.equal(summary.totalDeductions, 24000); // 8000 + 12000 + 4000
-  assert.equal(summary.realizedNetBalance, 26000); // 50000 - 24000
-  assert.equal(summary.issuedUnpaid, 15000);
-  assert.equal(summary.receivedUnpaid, 6000);
-  assert.equal(summary.totalPendingObligations, 14000); // 5000 + 3000 + 6000
-  assert.equal(summary.projectedNetBalance, 27000); // 26000 - 14000 + 15000
+  assert.equal(report.fixedBaseSalary, 10000);
+  assert.equal(report.salariesCount, 2);
+  assert.equal(report.totalBaseSalaries, 19000);
+  assert.equal(report.totalBonuses, 2000);
+  assert.equal(report.totalDeductions, 300);
+  assert.equal(report.totalNetSalaries, 20700);
+  assert.equal(report.paidNetSalaries, 10200);
+  assert.equal(report.pendingNetSalaries, 10500);
+  assert.equal(report.totalPaidWithdrawals, 2000);
+  assert.equal(report.totalPendingWithdrawals, 1000);
+  assert.equal(report.netAfterPaidWithdrawals, 18700);
+  assert.equal(report.timeline.length, 4);
 
-  const byDay = computeFinanceReportByDay({ revenues, expenses, entries, month: '2026-03' });
-  assert.equal(byDay[0].date, '2026-03-15');
-  assert.equal(byDay[0].revenue, 20000);
-
-  const byMonth = computeFinanceReportByMonth({ revenues, operatingExpenses, expenses, entries, salaries, invoices });
-  assert.equal(byMonth.length, 1);
-  assert.equal(byMonth[0].net, 26000);
-
-  const byCompany = computeFinanceReportByCompany({ companyIds: ['lumere'], revenues, operatingExpenses, expenses, entries, salaries, invoices, month: '2026-03' });
-  assert.equal(byCompany[0].companyId, 'lumere');
-  assert.equal(byCompany[0].net, 26000);
+  const febOnly = computeEmployeeFinanceReport({
+    employee,
+    salaryProfile: null,
+    salaries,
+    entries,
+    month: '2026-02',
+  });
+  assert.equal(febOnly.hasFixedProfile, false);
+  assert.equal(febOnly.fixedBaseSalary, 0);
+  assert.equal(febOnly.totalBaseSalaries, 9000);
+  assert.equal(febOnly.salariesCount, 1);
+  assert.equal(febOnly.totalBonuses, 1500);
+  assert.equal(febOnly.totalDeductions, 300);
+  assert.equal(febOnly.totalPaidWithdrawals, 2000);
+  assert.equal(febOnly.netAfterPaidWithdrawals, 8200);
 });
+
+test('fixed recurring expenses helpers clamp monthly due days, compute monthly commitment totals, and prevent duplicates', async () => {
+  const {
+    buildFixedExpenseDueDate,
+    computeFixedExpensesSummary,
+    findExistingGeneratedFixedExpenseEntry,
+  } = await import('../../src/utils/finance');
+
+  assert.equal(buildFixedExpenseDueDate('2026-02', 31), '2026-02-28');
+  assert.equal(buildFixedExpenseDueDate('2024-02', 31), '2024-02-29');
+  assert.equal(buildFixedExpenseDueDate('2026-04', 0), '2026-04-01');
+  assert.equal(buildFixedExpenseDueDate('2026-06', 15), '2026-06-15');
+
+  const summary = computeFixedExpensesSummary([
+    {
+      id: 'fx-rent',
+      companyId: 'lumere',
+      title: 'إيجار المقر',
+      category: 'إيجار',
+      entryType: 'operating_expense',
+      amount: 15000,
+      currency: 'EGP',
+      dueDay: 1,
+      isActive: true,
+      createdBy: 'sa',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'fx-net',
+      companyId: 'lumere',
+      title: 'إنترنت واتصالات',
+      category: 'إنترنت واتصالات',
+      entryType: 'expense',
+      amount: 1200,
+      currency: 'EGP',
+      dueDay: 10,
+      isActive: true,
+      createdBy: 'sa',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+    {
+      id: 'fx-paused',
+      companyId: 'lumere',
+      title: 'اشتراك موقوف',
+      category: 'اشتراكات وبرامج',
+      entryType: 'operating_expense',
+      amount: 5000,
+      currency: 'EGP',
+      dueDay: 5,
+      isActive: false,
+      createdBy: 'sa',
+      createdAt: '2026-01-01T00:00:00Z',
+      updatedAt: '2026-01-01T00:00:00Z',
+    },
+  ]);
+
+  assert.equal(summary.totalCount, 3);
+  assert.equal(summary.activeCount, 2);
+  assert.equal(summary.pausedCount, 1);
+  assert.equal(summary.activeOperatingMonthly, 15000);
+  assert.equal(summary.activeGeneralMonthly, 1200);
+  assert.equal(summary.monthlyCommittedTotal, 16200);
+
+  const generatedEntries: FinanceEntry[] = [
+    {
+      id: 'ent-cancelled',
+      companyId: 'lumere',
+      type: 'operating_expense',
+      category: 'إيجار',
+      title: 'إيجار المقر — 2026-06',
+      amount: 15000,
+      currency: 'EGP',
+      date: '2026-06-01',
+      status: 'cancelled',
+      sourceType: 'fixed_expense',
+      sourceId: 'fx-rent',
+      createdBy: 'sa',
+      createdAt: '2026-06-01T00:00:00Z',
+      updatedAt: '2026-06-01T00:00:00Z',
+    },
+    {
+      id: 'ent-active',
+      companyId: 'lumere',
+      type: 'operating_expense',
+      category: 'إيجار',
+      title: 'إيجار المقر — 2026-05',
+      amount: 15000,
+      currency: 'EGP',
+      date: '2026-05-01',
+      status: 'pending',
+      sourceType: 'fixed_expense',
+      sourceId: 'fx-rent',
+      createdBy: 'sa',
+      createdAt: '2026-05-01T00:00:00Z',
+      updatedAt: '2026-05-01T00:00:00Z',
+    },
+  ];
+
+  assert.equal(findExistingGeneratedFixedExpenseEntry(generatedEntries, 'fx-rent', '2026-05')?.id, 'ent-active');
+  assert.equal(findExistingGeneratedFixedExpenseEntry(generatedEntries, 'fx-rent', '2026-06'), undefined);
+});
+

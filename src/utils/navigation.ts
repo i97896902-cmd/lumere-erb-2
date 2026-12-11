@@ -14,6 +14,7 @@ export const TAB_ROUTE_PATHS: Record<TabType, string> = {
   clients: '/clients',
   equipment: '/equipment',
   finance: '/finance',
+  employee_finance: '/employee-finance',
   join_requests: '/join-requests',
   calendar: '/calendar',
   employees: '/employees',
@@ -34,6 +35,7 @@ export const TAB_ARABIC_TITLES: Record<TabType, string> = {
   clients: 'العملاء والشركاء',
   equipment: 'المعدات والأصول',
   finance: 'الأموال والحسابات',
+  employee_finance: 'التقرير المالي للموظف',
   join_requests: 'طلبات الانضمام',
   calendar: 'التقويم الزمني',
   employees: 'فريق العمل',
@@ -62,6 +64,8 @@ const PATH_TO_TAB_MAP: Record<string, TabType> = {
   '/clients': 'clients',
   '/equipment': 'equipment',
   '/finance': 'finance',
+  '/employee-finance': 'employee_finance',
+  '/employee_finance': 'employee_finance',
   '/join-requests': 'join_requests',
   '/join_requests': 'join_requests',
   '/calendar': 'calendar',
@@ -79,6 +83,7 @@ export interface ParsedRoute {
   tab: TabType | null;
   companyId: string | null;
   taskId: string | null;
+  employeeId: string | null;
   isRoot: boolean;
   isUnknownPath: boolean;
 }
@@ -88,6 +93,7 @@ export interface RouteHistoryState {
   tab: TabType;
   companyId?: string | null;
   taskId?: string | null;
+  employeeId?: string | null;
 }
 
 export function normalizePathname(pathname: string): string {
@@ -117,11 +123,13 @@ export function parseRouteFromUrl(pathname: string, search: string = ''): Parsed
   const params = new URLSearchParams(search || '');
   const rawCompany = params.get('company')?.trim() || null;
   const rawTask = params.get('task')?.trim() || null;
+  const rawEmployee = params.get('employee')?.trim() || null;
 
   return {
     tab,
     companyId: rawCompany,
     taskId: rawTask,
+    employeeId: rawEmployee,
     isRoot,
     isUnknownPath,
   };
@@ -131,6 +139,7 @@ export function buildRouteUrl(params: {
   tab: TabType;
   companyId?: string | null;
   taskId?: string | null;
+  employeeId?: string | null;
   includeCompanyParam?: boolean;
 }): string {
   const path = tabToPath(params.tab);
@@ -148,6 +157,10 @@ export function buildRouteUrl(params: {
 
   if (params.taskId) {
     searchParams.set('task', params.taskId);
+  }
+
+  if (params.employeeId) {
+    searchParams.set('employee', params.employeeId);
   }
 
   const query = searchParams.toString();

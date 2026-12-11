@@ -61,9 +61,7 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
     'match /finance_salaries/{salaryId}',
     'match /finance_salary_profiles/{profileId}',
     'match /finance_invoices/{invoiceId}',
-    'match /finance_daily_revenue/{revenueId}',
-    'match /finance_operating_expenses/{expenseId}',
-    'match /finance_expenses/{expenseId}',
+    'match /finance_fixed_expenses/{fixedExpenseId}',
   ];
 
   for (const matchDecl of requiredMatches) {
@@ -80,7 +78,8 @@ test('firestore.rules covers every multi-company collection and stays 100% synce
   assert.ok(blueprintPaths.includes('/finance_salaries/{salaryId}'));
   assert.ok(blueprintPaths.includes('/finance_salary_profiles/{profileId}'));
   assert.ok(blueprintPaths.includes('/finance_invoices/{invoiceId}'));
-  assert.equal(blueprintPaths.length, 17);
+  assert.ok(blueprintPaths.includes('/finance_fixed_expenses/{fixedExpenseId}'));
+  assert.equal(blueprintPaths.length, 18);
   for (const bpPath of blueprintPaths) {
     const leafSegment = bpPath.split('/').slice(-2).join('/');
     assert.ok(
@@ -108,10 +107,7 @@ test('firestore.rules defines standalone isValid[Entity] blueprints with strict 
     'function isValidFinanceSalary(data)',
     'function isValidFinanceSalaryProfile(data)',
     'function isValidFinanceInvoice(data)',
-    'function isValidDailyRevenue(data)',
-    'function isValidOperatingExpense(data)',
-    'function isValidFinanceExpense(data)',
-    'function isValidInvoiceRecord(data)',
+    'function isValidFinanceFixedExpense(data)',
   ];
 
   for (const validator of requiredValidators) {
@@ -260,11 +256,15 @@ test('firestore.rules Section 15 (Finance) restricts all operations strictly to 
     );
   }
 
-  // Incoming/outgoing invoices and withdrawal/review audit fields must stay validated
-  assert.ok(firestoreRules.includes("'reason', 'responsiblePerson'"));
+  // Incoming/outgoing invoices and withdrawal/review/employeeId audit fields must stay validated
+  assert.ok(firestoreRules.includes("'reason', 'employeeId', 'responsiblePerson'"));
+  assert.ok(firestoreRules.includes("isOptionalString(data, 'employeeId', 128)"));
   assert.ok(firestoreRules.includes("'disbursedAt', 'reviewedBy', 'reviewedByName', 'reviewedAt'"));
   assert.ok(firestoreRules.includes("'direction'"));
   assert.ok(firestoreRules.includes("'description'"));
   assert.ok(firestoreRules.includes("'paidAt'"));
   assert.ok(financeSection.includes("request.resource.data.direction == 'incoming'"));
+  assert.ok(firestoreRules.includes("'fixed_expense'"));
+  assert.ok(financeSection.includes('match /finance_fixed_expenses/{fixedExpenseId}'));
+  assert.ok(financeSection.includes('isValidFinanceFixedExpense(incoming())'));
 });

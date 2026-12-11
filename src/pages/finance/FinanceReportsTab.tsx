@@ -67,6 +67,12 @@ function getFinanceActionArabicLabel(action: string): string {
       return 'تحديث فاتورة';
     case 'Invoice Deleted':
       return 'حذف فاتورة';
+    case 'Fixed Expense Created':
+      return 'إضافة مصروف ثابت';
+    case 'Fixed Expense Updated':
+      return 'تحديث مصروف ثابت';
+    case 'Fixed Expense Deleted':
+      return 'حذف مصروف ثابت';
     default:
       return action;
   }
@@ -164,7 +170,8 @@ export function FinanceReportsTab({
         const isFin =
           l.action.includes('Finance') ||
           l.action.includes('Salary') ||
-          l.action.includes('Invoice');
+          l.action.includes('Invoice') ||
+          l.action.includes('Fixed Expense');
         if (!isFin) return false;
         if (auditFilter === 'entries' && !l.action.includes('Finance Entry')) return false;
         if (auditFilter === 'salaries' && !l.action.includes('Salary')) return false;

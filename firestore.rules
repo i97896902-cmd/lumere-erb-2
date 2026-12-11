@@ -574,7 +574,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'companyId', 'type', 'category', 'title', 'amount',
           'currency', 'date', 'status', 'clientId', 'projectId',
-          'paymentMethod', 'notes', 'reason', 'responsiblePerson',
+          'paymentMethod', 'notes', 'reason', 'employeeId', 'responsiblePerson',
           'disbursedAt', 'reviewedBy', 'reviewedByName', 'reviewedAt',
           'sourceType', 'sourceId', 'createdBy', 'createdAt', 'updatedAt'
         ])
@@ -593,13 +593,40 @@ service cloud.firestore {
         && isOptionalString(data, 'paymentMethod', 100)
         && isOptionalString(data, 'notes', 2000)
         && isOptionalString(data, 'reason', 500)
+        && isOptionalString(data, 'employeeId', 128)
         && isOptionalString(data, 'responsiblePerson', 150)
         && isOptionalString(data, 'disbursedAt', 64)
         && isOptionalString(data, 'reviewedBy', 128)
         && isOptionalString(data, 'reviewedByName', 150)
         && isOptionalString(data, 'reviewedAt', 64)
-        && (!('sourceType' in data) || data.sourceType == null || data.sourceType in ['salary', 'invoice'])
+        && (!('sourceType' in data) || data.sourceType == null || data.sourceType in ['salary', 'invoice', 'fixed_expense'])
         && isOptionalString(data, 'sourceId', 128)
+        && isOptionalString(data, 'createdAt', 64)
+        && isOptionalString(data, 'updatedAt', 64);
+    }
+
+    function isValidFinanceFixedExpense(data) {
+      return data.keys().hasAll([
+          'companyId', 'title', 'category', 'entryType', 'amount',
+          'currency', 'dueDay', 'isActive', 'createdBy'
+        ])
+        && data.keys().hasOnly([
+          'id', 'companyId', 'title', 'category', 'entryType', 'amount',
+          'currency', 'dueDay', 'paymentMethod', 'isActive', 'notes',
+          'createdBy', 'createdAt', 'updatedAt'
+        ])
+        && isValidCompanyId(data.companyId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.category is string && data.category.size() >= 1 && data.category.size() <= 120
+        && data.entryType in ['operating_expense', 'expense']
+        && data.amount is number && data.amount > 0 && data.amount <= 1000000000
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.dueDay is int && data.dueDay >= 1 && data.dueDay <= 31
+        && data.isActive is bool
+        && isValidId(data.createdBy)
+        && isOptionalString(data, 'id', 128)
+        && isOptionalString(data, 'paymentMethod', 100)
+        && isOptionalString(data, 'notes', 2000)
         && isOptionalString(data, 'createdAt', 64)
         && isOptionalString(data, 'updatedAt', 64);
     }
@@ -1271,6 +1298,29 @@ service cloud.firestore {
         && projectMatchesCompanyIfPresent(request.resource.data);
 
       allow delete: if isVerifiedUser() && isValidId(invoiceId) && isSuperAdmin();
+    }
+
+    match /finance_fixed_expenses/{fixedExpenseId} {
+      allow get: if isValidId(fixedExpenseId) && isSuperAdmin();
+      allow list: if isSuperAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(fixedExpenseId)
+        && isSuperAdmin()
+        && isValidFinanceFixedExpense(incoming())
+        && request.resource.data.companyId != 'lumere-group'
+        && request.resource.data.createdBy == request.auth.uid;
+
+      allow update: if isVerifiedUser()
+        && isValidId(fixedExpenseId)
+        && isSuperAdmin()
+        && isValidFinanceFixedExpense(incoming())
+        && isImmutableField('createdAt')
+        && isImmutableField('createdBy')
+        && request.resource.data.companyId == resource.data.companyId
+        && request.resource.data.companyId != 'lumere-group';
+
+      allow delete: if isVerifiedUser() && isValidId(fixedExpenseId) && isSuperAdmin();
     }
   }
 }

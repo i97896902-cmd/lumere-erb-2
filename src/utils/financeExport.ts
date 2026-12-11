@@ -16,6 +16,7 @@ import { isSuperAdmin } from './rbac';
 import {
   FINANCE_PRIMARY_CURRENCY,
   computeDailyFinanceSeries,
+  computeEmployeeFinanceReport,
   computeFinanceOverview,
   computeMonthlyFinanceReport,
   getCurrentMonthYM,
@@ -855,4 +856,201 @@ export async function parseFinanceExcelImport(params: {
   });
 
   return { validRows, errors };
+}
+
+export async function exportEmployeeFinanceToExcel(params: {
+  actor: User | null | undefined;
+  employee: User;
+  salaryProfile?: import('../types').FinanceSalaryProfile | null;
+  salaries: FinanceSalary[];
+  entries: FinanceEntry[];
+  companyName?: string;
+  month?: string;
+  year?: string;
+}): Promise<string> {
+  if (!isSuperAdmin(params.actor)) {
+    throw new Error('صلاحية مرفوضة: التصدير المالي للموظفين متاح لمدير المجموعة الأعلى فقط.');
+  }
+
+  const ExcelJSModule = await import('exceljs');
+  const ExcelJS = (ExcelJSModule.default ?? ExcelJSModule) as typeof import('exceljs');
+  const workbook = new ExcelJS.Workbook();
+  workbook.creator = 'Luméré ERP';
+  workbook.created = new Date();
+
+  const report = computeEmployeeFinanceReport({
+    employee: params.employee,
+    salaryProfile: params.salaryProfile,
+    salaries: params.salaries,
+    entries: params.entries,
+    month: params.month,
+    year: params.year,
+  });
+
+  const employeeName = params.employee.displayName || params.employee.fullName || params.employee.email;
+  const periodLabel = params.month
+    ? `شهر ${params.month}`
+    : params.year
+      ? `سنة ${params.year}`
+      : 'كافة الفترات';
+
+  // Sheet 1: Summary
+  const summarySheet = workbook.addWorksheet('الملخص المالي', {
+    views: [{ rightToLeft: true }],
+  });
+  summarySheet.columns = [
+    { key: 'metric', width: 34 },
+    { key: 'value', width: 24 },
+  ];
+  const titleRow = summarySheet.addRow([`التقرير المالي للموظف: ${employeeName}`, periodLabel]);
+  titleRow.font = { bold: true, size: 13, color: { argb: 'FF065F46' } };
+  summarySheet.addRow(['الشركة / القسم', `${params.companyName || params.employee.companyId || ''} • ${params.employee.department || 'عام'}`]);
+  summarySheet.addRow([]);
+  const sumHdr = summarySheet.addRow(['البند المالي', 'القيمة']);
+  styleHeaderRow(sumHdr, 'FF065F46');
+
+  const summaryRows: Array<[string, number | string, boolean]> = [
+    ['الراتب الثابت الأساسي المسجل', report.fixedBaseSalary, true],
+    ['إجمالي الرواتب الأساسية (للفترة)', report.totalBaseSalaries, true],
+    ['إجمالي البونص والمكافآت', report.totalBonuses, true],
+    ['إجمالي الخصومات', report.totalDeductions, true],
+    ['صافي الرواتب المستحقة (الأساسي + البونص - الخصومات)', report.totalNetSalaries, true],
+    ['الرواتب المصروفة فعلياً', report.paidNetSalaries, true],
+    ['الرواتب قيد الانتظار', report.pendingNetSalaries, true],
+    ['إجمالي السحوبات المنصرفة فعلياً', report.totalPaidWithdrawals, true],
+    ['إجمالي السحوبات قيد الانتظار', report.totalPendingWithdrawals, true],
+    ['الصافي بعد خصم السحوبات المنصرفة', report.netAfterPaidWithdrawals, true],
+    ['إجمالي المنصرف النقدي للموظف (رواتب + سحوبات منصرفة)', report.totalDisbursedToEmployee, true],
+  ];
+  const sumStart = summarySheet.rowCount + 1;
+  for (const [label, val] of summaryRows) {
+    summarySheet.addRow([label, val]);
+  }
+  styleDataRows(summarySheet, sumStart, summarySheet.rowCount, [2]);
+
+  // Sheet 2: Salaries, Bonuses & Deductions
+  const salSheet = workbook.addWorksheet('الرواتب والبونص والخصومات', {
+    views: [{ rightToLeft: true }],
+  });
+  salSheet.columns = [
+    { key: 'month', width: 14 },
+    { key: 'base', width: 16 },
+    { key: 'bonus', width: 16 },
+    { key: 'deductions', width: 16 },
+    { key: 'net', width: 16 },
+    { key: 'status', width: 16 },
+    { key: 'paidAt', width: 16 },
+    { key: 'notes', width: 34 },
+  ];
+  const salHdr = salSheet.addRow([
+    'الشهر',
+    'الراتب الأساسي',
+    'البونص والمكافآت',
+    'الخصومات',
+    'صافي الراتب',
+    'الحالة',
+    'تاريخ الصرف',
+    'الملاحظات',
+  ]);
+  styleHeaderRow(salHdr, 'FF15803D');
+  const salStart = salSheet.rowCount + 1;
+  for (const s of report.salaryRows) {
+    salSheet.addRow([
+      s.month,
+      s.baseSalary,
+      s.bonus,
+      s.deductions,
+      s.netSalary,
+      getSalaryStatusLabel(s.status),
+      s.paidAt ? s.paidAt.slice(0, 10) : '',
+      s.notes || '',
+    ]);
+  }
+  if (report.salaryRows.length > 0) {
+    styleDataRows(salSheet, salStart, salSheet.rowCount, [2, 3, 4, 5]);
+    const salTotal = salSheet.addRow([
+      'الإجمالي',
+      report.totalBaseSalaries,
+      report.totalBonuses,
+      report.totalDeductions,
+      report.totalNetSalaries,
+      '',
+      '',
+      `${report.salariesCount} سجل`,
+    ]);
+    styleTotalsRow(salTotal, [2, 3, 4, 5]);
+  }
+
+  // Sheet 3: Withdrawals
+  const wdSheet = workbook.addWorksheet('السحوبات', {
+    views: [{ rightToLeft: true }],
+  });
+  wdSheet.columns = [
+    { key: 'date', width: 14 },
+    { key: 'title', width: 28 },
+    { key: 'reason', width: 24 },
+    { key: 'amount', width: 16 },
+    { key: 'status', width: 20 },
+    { key: 'disbursedAt', width: 16 },
+    { key: 'paymentMethod', width: 18 },
+    { key: 'notes', width: 32 },
+  ];
+  const wdHdr = wdSheet.addRow([
+    'تاريخ الطلب',
+    'البيان',
+    'السبب',
+    'المبلغ',
+    'حالة الصرف',
+    'تاريخ الصرف الفعلي',
+    'طريقة الدفع',
+    'ملاحظات',
+  ]);
+  styleHeaderRow(wdHdr, 'FF7C3AED');
+  const wdStart = wdSheet.rowCount + 1;
+  for (const w of report.withdrawalRows) {
+    wdSheet.addRow([
+      (w.date || '').slice(0, 10),
+      w.title,
+      w.reason || w.category || '',
+      w.amount,
+      getEntryStatusLabel(w.status, 'withdrawal'),
+      w.disbursedAt ? w.disbursedAt.slice(0, 10) : '',
+      w.paymentMethod || '',
+      w.notes || '',
+    ]);
+  }
+  if (report.withdrawalRows.length > 0) {
+    styleDataRows(wdSheet, wdStart, wdSheet.rowCount, [4]);
+    const wdTotal = wdSheet.addRow([
+      'الإجمالي',
+      `منصرف: ${report.paidWithdrawalsCount} · معلق: ${report.pendingWithdrawalsCount}`,
+      '',
+      report.totalWithdrawalsRequested,
+      '',
+      '',
+      '',
+      '',
+    ]);
+    styleTotalsRow(wdTotal, [4]);
+  }
+
+  const buffer = await workbook.xlsx.writeBuffer();
+  const blob = new Blob([buffer], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  const slugName = employeeName
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32) || 'employee';
+  const filename = `Lumere-Employee-Finance-${slugName}-${formatLocalDate(new Date())}.xlsx`;
+  const url = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  document.body.removeChild(anchor);
+  URL.revokeObjectURL(url);
+
+  return filename;
 }

@@ -391,9 +391,15 @@ test('getAllowedTabsForRole and canAccessTab enforce strict 4-tier route isolati
   assert.equal(canAccessTab(ordarkEmployee, 'group_dashboard'), false);
   assert.equal(canAccessTab(pendingUser, 'dashboard'), false);
 
-  // Finance RBAC: strictly active SUPER_ADMIN (including legacy ADMIN and PRIMARY_SUPER_ADMIN_EMAIL)
+  // Finance & Employee Finance RBAC: strictly active SUPER_ADMIN (including legacy ADMIN and PRIMARY_SUPER_ADMIN_EMAIL)
   assert.equal(canAccessTab(superAdmin, 'finance'), true);
   assert.equal(canAccessTab(legacyAdmin, 'finance'), true);
+  assert.equal(canAccessTab(superAdmin, 'employee_finance'), true);
+  assert.equal(canAccessTab(legacyAdmin, 'employee_finance'), true);
+  assert.equal(
+    canAccessTab({ role: 'EMPLOYEE', email: PRIMARY_SUPER_ADMIN_EMAIL, status: 'active' }, 'employee_finance'),
+    true
+  );
   assert.equal(canViewFinance(superAdmin), true);
   assert.equal(canManageFinance(superAdmin), true);
   assert.equal(canViewFinance(legacyAdmin), true);
@@ -404,9 +410,14 @@ test('getAllowedTabsForRole and canAccessTab enforce strict 4-tier route isolati
   );
 
   assert.equal(canAccessTab(lumereAdmin, 'finance'), false);
+  assert.equal(canAccessTab(lumereAdmin, 'employee_finance'), false);
   assert.equal(canAccessTab(nexAuraManager, 'finance'), false);
+  assert.equal(canAccessTab(nexAuraManager, 'employee_finance'), false);
   assert.equal(canAccessTab(ordarkEmployee, 'finance'), false);
+  assert.equal(canAccessTab(ordarkEmployee, 'employee_finance'), false);
   assert.equal(canAccessTab(pendingUser, 'finance'), false);
+  assert.equal(canAccessTab(pendingUser, 'employee_finance'), false);
+  assert.equal(canAccessTab({ ...superAdmin, status: 'suspended' }, 'employee_finance'), false);
   assert.equal(canViewFinance(lumereAdmin), false);
   assert.equal(canManageFinance(lumereAdmin), false);
   assert.equal(canViewFinance(nexAuraManager), false);

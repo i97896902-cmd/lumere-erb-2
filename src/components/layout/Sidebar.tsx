@@ -212,7 +212,8 @@ export function Sidebar({
 
   const renderNavLink = (item: NavItem) => {
     const Icon = item.icon;
-    const isActive = currentTab === item.id;
+    const isActive =
+      currentTab === item.id || (currentTab === 'employee_finance' && item.id === 'finance');
     return (
       <a
         key={item.id}

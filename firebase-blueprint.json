@@ -337,12 +337,13 @@
         "paymentMethod": { "type": "string", "maxLength": 100 },
         "notes": { "type": "string", "maxLength": 2000 },
         "reason": { "type": "string", "maxLength": 500 },
+        "employeeId": { "type": "string", "maxLength": 128 },
         "responsiblePerson": { "type": "string", "maxLength": 150 },
         "disbursedAt": { "type": "string", "maxLength": 64 },
         "reviewedBy": { "type": "string", "maxLength": 128 },
         "reviewedByName": { "type": "string", "maxLength": 150 },
         "reviewedAt": { "type": "string", "maxLength": 64 },
-        "sourceType": { "type": "string", "enum": ["salary", "invoice"] },
+        "sourceType": { "type": "string", "enum": ["salary", "invoice", "fixed_expense"] },
         "sourceId": { "type": "string", "maxLength": 128 },
         "createdBy": { "type": "string", "maxLength": 128 },
         "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
@@ -421,6 +422,28 @@
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
       "required": ["companyId", "invoiceNumber", "clientName", "issueDate", "dueDate", "items", "subtotal", "taxPercent", "total", "amountPaid", "currency", "status", "createdBy"]
+    },
+    "FinanceFixedExpense": {
+      "title": "FinanceFixedExpense",
+      "description": "SUPER_ADMIN-only recurring fixed monthly expense template such as office rent, utilities, and subscriptions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "companyId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "category": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "entryType": { "type": "string", "enum": ["operating_expense", "expense"] },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "dueDay": { "type": "integer", "minimum": 1, "maximum": 31 },
+        "paymentMethod": { "type": "string", "maxLength": 100 },
+        "isActive": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
+      },
+      "required": ["companyId", "title", "category", "entryType", "amount", "currency", "dueDay", "isActive", "createdBy"]
     }
   },
   "firestore": {
@@ -491,6 +514,10 @@
     "/finance_invoices/{invoiceId}": {
       "schema": "FinanceInvoice",
       "description": "SUPER_ADMIN-only subsidiary-scoped client invoices"
+    },
+    "/finance_fixed_expenses/{fixedExpenseId}": {
+      "schema": "FinanceFixedExpense",
+      "description": "SUPER_ADMIN-only subsidiary-scoped recurring fixed monthly expenses (rent, utilities, subscriptions)"
     }
   }
 }

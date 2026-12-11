@@ -393,6 +393,7 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
       category: 'مسحوبات شخصية',
       title: 'مسحوبات الإدارة',
       reason: 'توزيع أرباح',
+      employeeId: nexEmp.id,
       responsiblePerson: 'يوسف المدير',
       amount: 1500,
       currency: 'EGP',
@@ -404,13 +405,25 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   assert.equal(manualEntry.companyId, 'nex-aura');
   assert.equal(operatingEntry.type, 'operating_expense');
   assert.equal(withdrawalEntry.type, 'withdrawal');
+  assert.equal(withdrawalEntry.employeeId, nexEmp.id);
   assert.equal(withdrawalEntry.disbursedAt, undefined);
 
-  await LocalDataService.updateFinanceEntry(withdrawalEntry.id, { status: 'paid' }, superAdmin);
+  await LocalDataService.updateFinanceEntry(withdrawalEntry.id, { employeeId: '' }, superAdmin);
+  const unlinkedWithdrawal = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).find(
+    e => e.id === withdrawalEntry.id
+  );
+  assert.equal(unlinkedWithdrawal?.employeeId, undefined);
+
+  await LocalDataService.updateFinanceEntry(
+    withdrawalEntry.id,
+    { status: 'paid', employeeId: nexEmp.id },
+    superAdmin
+  );
   const disbursedWithdrawal = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).find(
     e => e.id === withdrawalEntry.id
   );
   assert.ok(disbursedWithdrawal?.disbursedAt);
+  assert.equal(disbursedWithdrawal?.employeeId, nexEmp.id);
 
   await LocalDataService.reviewFinanceEntry(operatingEntry.id, superAdmin, 'nex-aura');
   const reviewedOp = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).find(
@@ -598,6 +611,79 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   const remainingNexEntries = await LocalDataService.getFinanceEntries('nex-aura', superAdmin);
   assert.equal(remainingNexEntries.length, 0);
 
+  // Fixed Recurring Monthly Expenses (إيجار، مرافق...) — SUPER_ADMIN only, duplicate-free monthly generation
+  await assert.rejects(
+    () =>
+      LocalDataService.createFinanceFixedExpense(
+        {
+          companyId: 'nex-aura',
+          title: 'إيجار غير مصرح',
+          category: 'إيجار',
+          entryType: 'operating_expense',
+          amount: 10000,
+          currency: 'EGP',
+          dueDay: 1,
+          isActive: true,
+        },
+        companyAdminActor
+      ),
+    /صلاحية مرفوضة/
+  );
+
+  const fixedRent = await LocalDataService.createFinanceFixedExpense(
+    {
+      companyId: 'nex-aura',
+      title: 'إيجار المقر الإداري',
+      category: 'إيجار',
+      entryType: 'operating_expense',
+      amount: 12000,
+      currency: 'EGP',
+      dueDay: 31,
+      paymentMethod: 'تحويل بنكي',
+      isActive: true,
+    },
+    superAdmin
+  );
+  const fixedPaused = await LocalDataService.createFinanceFixedExpense(
+    {
+      companyId: 'nex-aura',
+      title: 'خدمة متوقفة',
+      category: 'اشتراكات وبرامج',
+      entryType: 'operating_expense',
+      amount: 2000,
+      currency: 'EGP',
+      dueDay: 5,
+      isActive: false,
+    },
+    superAdmin
+  );
+
+  // First generation for Feb 2026 creates 1 pending operating_expense clamped to 2026-02-28
+  const gen1 = await LocalDataService.generateMonthlyFixedExpenses('2026-02', 'nex-aura', superAdmin);
+  assert.equal(gen1.createdCount, 1);
+  assert.equal(gen1.createdEntries[0].date, '2026-02-28');
+  assert.equal(gen1.createdEntries[0].status, 'pending');
+  assert.equal(gen1.createdEntries[0].sourceType, 'fixed_expense');
+  assert.equal(gen1.createdEntries[0].sourceId, fixedRent.id);
+
+  // Repeating generation for the same month does NOT duplicate entries
+  const gen2 = await LocalDataService.generateMonthlyFixedExpenses('2026-02', 'nex-aura', superAdmin);
+  assert.equal(gen2.createdCount, 0);
+  assert.equal(gen2.skippedCount, 1);
+
+  // Verify zero numeric leakage in activity logs including Fixed Expense actions
+  const fixedLogs = (await LocalDataService.getActivityLogs('nex-aura')).filter(l =>
+    l.action.includes('Fixed Expense')
+  );
+  assert.ok(fixedLogs.length >= 2);
+  for (const log of fixedLogs) {
+    assert.equal(/\d{3,}/.test(`${log.target} ${log.metadata || ''}`), false);
+  }
+
+  await LocalDataService.deleteFinanceEntry(gen1.createdEntries[0].id, superAdmin, 'nex-aura');
+  await LocalDataService.deleteFinanceFixedExpense(fixedRent.id, superAdmin, 'nex-aura');
+  await LocalDataService.deleteFinanceFixedExpense(fixedPaused.id, superAdmin, 'nex-aura');
+
   // Employee deletion (SUPER_ADMIN only) + cleanup of salary profile + self/primary admin guards
   await assert.rejects(() => LocalDataService.deleteUser(nexEmp.id, companyAdminActor), /صلاحية مرفوضة/);
   await assert.rejects(() => LocalDataService.deleteUser(superAdmin.id, superAdmin, superAdmin), /لا يمكن حذف/);
@@ -605,70 +691,4 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   assert.equal(await LocalDataService.getUserById(nexEmp.id), null);
   const remainingProfiles = await LocalDataService.getFinanceSalaryProfiles('nex-aura', superAdmin);
   assert.equal(remainingProfiles.some(p => p.employeeId === nexEmp.id), false);
-});
-
-test('finance overview local CRUD is super-admin only and invoice state tracks paidAt', async () => {
-  const superAdmin = DEFAULT_DIRECT_ACCESS_USER;
-  const unauthorized: User = {
-    ...superAdmin,
-    id: 'employee-unauthorized',
-    uid: 'employee-unauthorized',
-    email: 'employee@lumere.com',
-    role: 'EMPLOYEE',
-    companyId: 'lumere',
-  };
-
-  await assert.rejects(
-    () => LocalDataService.getDailyRevenues(null, '2026-12', unauthorized),
-    /صلاحية مرفوضة/
-  );
-
-  const revenue = await LocalDataService.createDailyRevenue({
-    companyId: 'lumere',
-    date: '2026-12-10',
-    amount: 45000,
-    currency: 'EGP',
-  }, superAdmin);
-  await LocalDataService.deleteDailyRevenue(revenue.id, superAdmin);
-
-  const operating = await LocalDataService.createOperatingExpense({
-    companyId: 'lumere',
-    label: 'إيجار المقر',
-    amount: 22000,
-    cadence: 'monthly',
-    activeFrom: '2026-12',
-  }, superAdmin);
-  await LocalDataService.updateOperatingExpense(operating.id, { amount: 23000 }, superAdmin);
-  await LocalDataService.deleteOperatingExpense(operating.id, superAdmin);
-
-  const expense = await LocalDataService.createFinanceExpense({
-    companyId: 'lumere',
-    category: 'صيانة',
-    amount: 4500,
-    date: '2026-12-10T12:00:00Z',
-  }, superAdmin);
-  await LocalDataService.updateFinanceExpense(expense.id, { amount: 4600 }, superAdmin);
-  await LocalDataService.deleteFinanceExpense(expense.id, superAdmin);
-
-  const invoice = await LocalDataService.createInvoiceRecord({
-    companyId: 'lumere',
-    direction: 'issued',
-    number: 'S-TEST-1',
-    partyId: 'client-test',
-    partyName: 'عميل تجريبي',
-    issueDate: '2026-12-01',
-    dueDate: '2026-12-15',
-    amount: 12000,
-    currency: 'EGP',
-    state: 'unpaid',
-  }, superAdmin);
-
-  const paid = await LocalDataService.setInvoiceState(invoice.id, 'paid', superAdmin);
-  assert.equal(paid.state, 'paid');
-  assert.ok(paid.paidAt);
-
-  const unpaid = await LocalDataService.setInvoiceState(invoice.id, 'unpaid', superAdmin);
-  assert.equal(unpaid.state, 'unpaid');
-  assert.equal(unpaid.paidAt, undefined);
-  await LocalDataService.deleteInvoiceRecord(invoice.id, superAdmin);
 });

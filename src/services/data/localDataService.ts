@@ -18,6 +18,8 @@ import {
   FinanceEntry,
   FinanceEntryType,
   FinanceEntryStatus,
+  FinanceFixedExpense,
+  FinanceFixedExpenseEntryType,
   FinanceSalary,
   FinanceSalaryProfile,
   FinanceInvoice,
@@ -39,7 +41,14 @@ import {
   isSuperAdmin,
   normalizeRole,
 } from '../../utils/rbac';
-import { computeInvoiceTotals, computeSalaryNet, roundCurrency } from '../../utils/finance';
+import {
+  buildFixedExpenseDueDate,
+  computeInvoiceTotals,
+  computeSalaryNet,
+  findExistingGeneratedFixedExpenseEntry,
+  getCurrentMonthYM,
+  roundCurrency,
+} from '../../utils/finance';
 import { formatLocalDate, stripUndefined } from '../../utils/sanitize';
 import type { StoredReport } from './dataService';
 import { N8nService } from '../integrations/n8nService';
@@ -81,6 +90,7 @@ interface LocalStoreState {
   financeSalaries: FinanceSalary[];
   financeSalaryProfiles: FinanceSalaryProfile[];
   financeInvoices: FinanceInvoice[];
+  financeFixedExpenses: FinanceFixedExpense[];
 }
 
 type StoreKey = keyof LocalStoreState;
@@ -103,6 +113,7 @@ const listeners: Record<StoreKey, Set<Listener>> = {
   financeSalaries: new Set(),
   financeSalaryProfiles: new Set(),
   financeInvoices: new Set(),
+  financeFixedExpenses: new Set(),
 };
 
 function buildInitialDepartments(): Department[] {
@@ -141,6 +152,7 @@ function createInitialState(): LocalStoreState {
     financeSalaries: [],
     financeSalaryProfiles: [],
     financeInvoices: [],
+    financeFixedExpenses: [],
   };
 }
 
@@ -178,6 +190,7 @@ function readState(): LocalStoreState {
       financeSalaries: Array.isArray(parsed.financeSalaries) ? parsed.financeSalaries : [],
       financeSalaryProfiles: Array.isArray(parsed.financeSalaryProfiles) ? parsed.financeSalaryProfiles : [],
       financeInvoices: Array.isArray(parsed.financeInvoices) ? parsed.financeInvoices : [],
+      financeFixedExpenses: Array.isArray(parsed.financeFixedExpenses) ? parsed.financeFixedExpenses : [],
     };
     return cachedState;
   } catch {
@@ -1521,6 +1534,7 @@ export const LocalDataService = {
       currency: (entryData.currency || 'EGP').trim() || 'EGP',
       date: cleanDate,
       reason: entryData.reason?.trim() || undefined,
+      employeeId: entryData.employeeId?.trim() || undefined,
       responsiblePerson: entryData.responsiblePerson?.trim() || undefined,
       disbursedAt,
       createdBy: safeActor.id,
@@ -1587,6 +1601,9 @@ export const LocalDataService = {
             ...(partial.title !== undefined ? { title: partial.title.trim() } : {}),
             ...(partial.category !== undefined ? { category: partial.category.trim() || 'أخرى' } : {}),
             ...(partial.reason !== undefined ? { reason: partial.reason.trim() || undefined } : {}),
+            ...('employeeId' in partial
+              ? { employeeId: partial.employeeId?.trim() || undefined }
+              : {}),
             ...(partial.responsiblePerson !== undefined
               ? { responsiblePerson: partial.responsiblePerson.trim() || undefined }
               : {}),
@@ -2241,5 +2258,244 @@ export const LocalDataService = {
       timestamp: now,
       metadata: 'حذف فاتورة مقيدة الصلاحية',
     });
+  },
+
+  async getFinanceFixedExpenses(
+    companyId?: string | null,
+    actor?: User | null
+  ): Promise<FinanceFixedExpense[]> {
+    assertSuperAdminActor(actor);
+    return sortByIsoDesc(
+      filterByCompany(readState().financeFixedExpenses, companyId),
+      item => item.updatedAt || item.createdAt
+    );
+  },
+
+  subscribeFinanceFixedExpenses(
+    callback: (items: FinanceFixedExpense[]) => void,
+    companyId?: string | null,
+    actor?: User | null
+  ): Unsubscribe {
+    if (!isSuperAdmin(actor)) {
+      callback([]);
+      return () => {};
+    }
+    return subscribeKey('financeFixedExpenses', () => {
+      callback(
+        sortByIsoDesc(
+          filterByCompany(readState().financeFixedExpenses, companyId),
+          item => item.updatedAt || item.createdAt
+        )
+      );
+    });
+  },
+
+  async createFinanceFixedExpense(
+    data: Omit<FinanceFixedExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>,
+    actor: User
+  ): Promise<FinanceFixedExpense> {
+    const safeActor = assertSuperAdminActor(actor);
+    const amount = roundCurrency(Number(data.amount));
+    if (!data.title?.trim()) {
+      throw new Error('اسم المصروف الثابت مطلوب.');
+    }
+    if (!Number.isFinite(amount) || amount <= 0) {
+      throw new Error('يجب أن يكون مبلغ المصروف الثابت أكبر من صفر.');
+    }
+
+    const state = readState();
+    const now = new Date().toISOString();
+    const targetCompanyId = resolveFinanceCompanyId(data.companyId, safeActor);
+    const parsedDueDay = Math.trunc(Number(data.dueDay) || 1);
+    const dueDay = Math.min(31, Math.max(1, parsedDueDay));
+    const entryType: FinanceFixedExpenseEntryType =
+      data.entryType === 'expense' ? 'expense' : 'operating_expense';
+
+    const created: FinanceFixedExpense = stripUndefined({
+      id: makeId('ffix'),
+      companyId: targetCompanyId,
+      title: data.title.trim(),
+      category: (data.category || 'إيجار').trim() || 'إيجار',
+      entryType,
+      amount,
+      currency: (data.currency || 'EGP').trim() || 'EGP',
+      dueDay,
+      paymentMethod: data.paymentMethod?.trim() || undefined,
+      isActive: data.isActive !== false,
+      notes: data.notes?.trim() || undefined,
+      createdBy: safeActor.id,
+      createdAt: now,
+      updatedAt: now,
+    } satisfies FinanceFixedExpense);
+
+    state.financeFixedExpenses.unshift(created);
+    persistState(['financeFixedExpenses']);
+
+    await this.logActivity({
+      companyId: targetCompanyId,
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Fixed Expense Created',
+      target: 'مصروف ثابت شهري (مقيد للمدير الأعلى)',
+      targetId: created.id,
+      timestamp: now,
+      metadata: 'إضافة مصروف ثابت شهري مقيد الصلاحية',
+    });
+
+    return created;
+  },
+
+  async updateFinanceFixedExpense(
+    fixedExpenseId: string,
+    partial: Partial<Omit<FinanceFixedExpense, 'id' | 'createdBy' | 'createdAt'>>,
+    actor: User
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    if (partial.amount !== undefined) {
+      const nextAmount = roundCurrency(Number(partial.amount));
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+        throw new Error('يجب أن يكون مبلغ المصروف الثابت أكبر من صفر.');
+      }
+      partial = { ...partial, amount: nextAmount };
+    }
+
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeFixedExpenses.find(item => item.id === fixedExpenseId);
+    const { companyId: _ignoredCompanyId, ...safePartial } = partial;
+    const clampedDueDay =
+      partial.dueDay !== undefined
+        ? Math.min(31, Math.max(1, Math.trunc(Number(partial.dueDay) || 1)))
+        : undefined;
+
+    state.financeFixedExpenses = state.financeFixedExpenses.map(item =>
+      item.id === fixedExpenseId
+        ? stripUndefined({
+            ...item,
+            ...safePartial,
+            ...(partial.title !== undefined ? { title: partial.title.trim() } : {}),
+            ...(partial.category !== undefined
+              ? { category: partial.category.trim() || 'أخرى' }
+              : {}),
+            ...(clampedDueDay !== undefined ? { dueDay: clampedDueDay } : {}),
+            ...('paymentMethod' in partial
+              ? { paymentMethod: partial.paymentMethod?.trim() || undefined }
+              : {}),
+            ...('notes' in partial ? { notes: partial.notes?.trim() || undefined } : {}),
+            updatedAt: now,
+          })
+        : item
+    );
+    persistState(['financeFixedExpenses']);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || partial.companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Fixed Expense Updated',
+      target: 'مصروف ثابت شهري (مقيد للمدير الأعلى)',
+      targetId: fixedExpenseId,
+      timestamp: now,
+      metadata: 'تحديث مصروف ثابت شهري مقيد الصلاحية',
+    });
+  },
+
+  async deleteFinanceFixedExpense(
+    fixedExpenseId: string,
+    actor: User,
+    companyId?: string
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    const state = readState();
+    const now = new Date().toISOString();
+    const existing = state.financeFixedExpenses.find(item => item.id === fixedExpenseId);
+    state.financeFixedExpenses = state.financeFixedExpenses.filter(
+      item => item.id !== fixedExpenseId
+    );
+    persistState(['financeFixedExpenses']);
+
+    await this.logActivity({
+      companyId: resolveFinanceCompanyId(existing?.companyId || companyId, safeActor),
+      actorId: safeActor.id,
+      actorName: safeActor.displayName,
+      actorRole: normalizeRole(safeActor.role, safeActor.email),
+      action: 'Fixed Expense Deleted',
+      target: 'مصروف ثابت شهري (مقيد للمدير الأعلى)',
+      targetId: fixedExpenseId,
+      timestamp: now,
+      metadata: 'حذف مصروف ثابت شهري مقيد الصلاحية',
+    });
+  },
+
+  async generateMonthlyFixedExpenses(
+    monthYM: string,
+    companyId: string | null | undefined,
+    actor: User,
+    options?: { fixedExpenseIds?: string[]; defaultStatus?: FinanceEntryStatus }
+  ): Promise<{ createdCount: number; skippedCount: number; createdEntries: FinanceEntry[] }> {
+    const safeActor = assertSuperAdminActor(actor);
+    const targetMonth = /^\d{4}-\d{2}$/.test((monthYM || '').trim())
+      ? monthYM.trim()
+      : getCurrentMonthYM();
+    const defaultStatus: FinanceEntryStatus = options?.defaultStatus || 'pending';
+
+    const [fixedList, existingEntries] = await Promise.all([
+      this.getFinanceFixedExpenses(companyId, safeActor),
+      this.getFinanceEntries(companyId, safeActor),
+    ]);
+
+    const idFilter =
+      options?.fixedExpenseIds && options.fixedExpenseIds.length > 0
+        ? new Set(options.fixedExpenseIds)
+        : null;
+
+    const candidates = fixedList.filter(item => {
+      if (!item.isActive) return false;
+      if (idFilter && !idFilter.has(item.id)) return false;
+      return true;
+    });
+
+    const createdEntries: FinanceEntry[] = [];
+    let skippedCount = 0;
+
+    for (const fixed of candidates) {
+      const existing = findExistingGeneratedFixedExpenseEntry(
+        existingEntries,
+        fixed.id,
+        targetMonth
+      );
+      if (existing) {
+        skippedCount += 1;
+        continue;
+      }
+
+      const dueDate = buildFixedExpenseDueDate(targetMonth, fixed.dueDay);
+      const created = await this.createFinanceEntry(
+        {
+          companyId: fixed.companyId,
+          type: fixed.entryType,
+          category: fixed.category,
+          title: `${fixed.title} — ${targetMonth}`,
+          amount: fixed.amount,
+          currency: fixed.currency || 'EGP',
+          date: dueDate,
+          status: defaultStatus,
+          paymentMethod: fixed.paymentMethod || 'تحويل بنكي',
+          notes: fixed.notes,
+          sourceType: 'fixed_expense',
+          sourceId: fixed.id,
+        },
+        safeActor
+      );
+      createdEntries.push(created);
+    }
+
+    return {
+      createdCount: createdEntries.length,
+      skippedCount,
+      createdEntries,
+    };
   },
 };

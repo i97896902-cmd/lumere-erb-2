@@ -373,6 +373,7 @@ const ALLOWED_TABS_BY_ROLE: Record<CanonicalRole, TabType[]> = {
     'clients',
     'equipment',
     'finance',
+    'employee_finance',
     'join_requests',
     'calendar',
     'employees',

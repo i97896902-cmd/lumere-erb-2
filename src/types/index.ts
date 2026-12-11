@@ -12,6 +12,7 @@ export type TabType =
   | 'clients'
   | 'equipment'
   | 'finance'
+  | 'employee_finance'
   | 'join_requests'
   | 'calendar'
   | 'employees'
@@ -418,6 +419,9 @@ export type ActivityAction =
   | 'Invoice Created'
   | 'Invoice Updated'
   | 'Invoice Deleted'
+  | 'Fixed Expense Created'
+  | 'Fixed Expense Updated'
+  | 'Fixed Expense Deleted'
   | 'User Login'
   | 'User Logout';
 
@@ -447,7 +451,25 @@ export interface TaskFilterOptions {
 
 export type FinanceEntryType = 'income' | 'expense' | 'operating_expense' | 'withdrawal';
 export type FinanceEntryStatus = 'paid' | 'pending' | 'overdue' | 'cancelled';
-export type FinanceSourceType = 'salary' | 'invoice';
+export type FinanceSourceType = 'salary' | 'invoice' | 'fixed_expense';
+export type FinanceFixedExpenseEntryType = 'operating_expense' | 'expense';
+
+export interface FinanceFixedExpense {
+  id: string;
+  companyId: string; // lumere | nex-aura | ordark (never 'lumere-group' for a stored doc)
+  title: string; // e.g., إيجار المقر، اشتراك الإنترنت
+  category: string; // e.g., إيجار، تشغيل ومرافق، اشتراكات وبرامج، صيانة، أخرى
+  entryType: FinanceFixedExpenseEntryType;
+  amount: number; // > 0
+  currency: string; // default 'EGP'
+  dueDay: number; // 1..31 monthly due day
+  paymentMethod?: string;
+  isActive: boolean;
+  notes?: string;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
 
 export interface FinanceEntry {
   id: string;
@@ -464,6 +486,7 @@ export interface FinanceEntry {
   paymentMethod?: string;
   notes?: string;
   reason?: string; // withdrawal / transaction reason
+  employeeId?: string; // optional employee link for withdrawals/advances
   responsiblePerson?: string; // person responsible for withdrawal or disbursement
   disbursedAt?: string; // actual disbursement date when status becomes paid
   reviewedBy?: string; // uid of SUPER_ADMIN who audited/reviewed the entry

@@ -14,6 +14,7 @@ import { ProjectsView } from './pages/operations/ProjectsView';
 import { ClientsView } from './pages/organization/ClientsView';
 import { EquipmentView } from './pages/organization/EquipmentView';
 import { FinanceView } from './pages/finance/FinanceView';
+import { EmployeeFinanceReportView } from './pages/finance/EmployeeFinanceReportView';
 import { JoinRequestsView } from './pages/organization/JoinRequestsView';
 import { CalendarView } from './pages/operations/CalendarView';
 import { EmployeesView } from './pages/organization/EmployeesView';
@@ -39,6 +40,7 @@ import {
   Project,
   Equipment,
   FinanceEntry,
+  FinanceFixedExpense,
   FinanceSalary,
   FinanceSalaryProfile,
   FinanceInvoice,
@@ -103,6 +105,11 @@ function LumereAppContent() {
     if (typeof window === 'undefined') return null;
     return parseRouteFromUrl(window.location.pathname, window.location.search).taskId;
   });
+  const [selectedEmployeeFinanceId, setSelectedEmployeeFinanceId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return parseRouteFromUrl(window.location.pathname, window.location.search).employeeId;
+  });
+  const [employeeFinanceBackTab, setEmployeeFinanceBackTab] = useState<'employees' | 'finance'>('finance');
   const pushedTaskHistoryRef = useRef<string | null>(null);
 
   // Centralized navigation helper that updates React state and Browser History atomically
@@ -112,6 +119,7 @@ function LumereAppContent() {
       mode?: 'push' | 'replace';
       companyId?: string;
       taskId?: string | null;
+      employeeId?: string | null;
       clearSearch?: boolean;
     }
   ) => {
@@ -124,9 +132,16 @@ function LumereAppContent() {
         : targetTab;
     const effectiveMode = allowedTab !== targetTab ? 'replace' : mode;
     const nextTaskId = options?.taskId !== undefined ? options.taskId : null;
+    const nextEmployeeId =
+      allowedTab === 'employee_finance'
+        ? options?.employeeId !== undefined
+          ? options.employeeId
+          : selectedEmployeeFinanceId
+        : null;
 
     setCurrentTab(allowedTab);
     setSelectedTaskId(nextTaskId);
+    setSelectedEmployeeFinanceId(nextEmployeeId);
     if (options?.clearSearch) {
       setGlobalSearchQuery('');
     }
@@ -135,6 +150,7 @@ function LumereAppContent() {
       tab: allowedTab,
       companyId: nextCompanyId,
       taskId: nextTaskId,
+      employeeId: nextEmployeeId,
       includeCompanyParam: userCanSwitchCompanies,
     });
 
@@ -143,6 +159,7 @@ function LumereAppContent() {
       tab: allowedTab,
       companyId: nextCompanyId,
       taskId: nextTaskId,
+      employeeId: nextEmployeeId,
     });
   };
 
@@ -176,13 +193,16 @@ function LumereAppContent() {
         canAccess: tab => canAccessTab(currentUser, tab),
       });
 
+      const resolvedEmployeeId = initialTab === 'employee_finance' ? parsed.employeeId : null;
       setCurrentTab(initialTab);
       setSelectedTaskId(parsed.taskId);
+      setSelectedEmployeeFinanceId(resolvedEmployeeId);
 
       const canonicalUrl = buildRouteUrl({
         tab: initialTab,
         companyId: effectiveCompanyId,
         taskId: parsed.taskId,
+        employeeId: resolvedEmployeeId,
         includeCompanyParam: userCanSwitchCompanies,
       });
 
@@ -191,6 +211,7 @@ function LumereAppContent() {
         tab: initialTab,
         companyId: effectiveCompanyId,
         taskId: parsed.taskId,
+        employeeId: resolvedEmployeeId,
       });
     }
   }, [currentUser, role, activeCompanyId, userCanSwitchCompanies, companies, switchCompany]);
@@ -200,6 +221,7 @@ function LumereAppContent() {
     if (currentUser && !canAccessTab(currentUser, currentTab)) {
       const fallbackTab = getDefaultTabForRole(role, isGroupView);
       setCurrentTab(fallbackTab);
+      setSelectedEmployeeFinanceId(null);
       const fallbackUrl = buildRouteUrl({
         tab: fallbackTab,
         companyId: activeCompanyId,
@@ -210,6 +232,7 @@ function LumereAppContent() {
         tab: fallbackTab,
         companyId: activeCompanyId,
         taskId: null,
+        employeeId: null,
       });
     }
   }, [currentUser, currentTab, role, isGroupView, activeCompanyId, userCanSwitchCompanies]);
@@ -224,6 +247,7 @@ function LumereAppContent() {
       if (!currentUser) {
         if (parsed.tab) setCurrentTab(parsed.tab);
         setSelectedTaskId(parsed.taskId);
+        setSelectedEmployeeFinanceId(parsed.employeeId);
         return;
       }
 
@@ -248,14 +272,17 @@ function LumereAppContent() {
         canAccess: tab => canAccessTab(currentUser, tab),
       });
 
+      const resolvedEmployeeId = resolvedTab === 'employee_finance' ? parsed.employeeId : null;
       setCurrentTab(resolvedTab);
       setSelectedTaskId(parsed.taskId);
+      setSelectedEmployeeFinanceId(resolvedEmployeeId);
 
       if (shouldReplaceUrl) {
         const canonicalUrl = buildRouteUrl({
           tab: resolvedTab,
           companyId: effectiveCompanyId,
           taskId: parsed.taskId,
+          employeeId: resolvedEmployeeId,
           includeCompanyParam: userCanSwitchCompanies,
         });
         syncBrowserHistory(canonicalUrl, 'replace', {
@@ -263,6 +290,7 @@ function LumereAppContent() {
           tab: resolvedTab,
           companyId: effectiveCompanyId,
           taskId: parsed.taskId,
+          employeeId: resolvedEmployeeId,
         });
       }
     };
@@ -291,6 +319,7 @@ function LumereAppContent() {
   const [financeSalaries, setFinanceSalaries] = useState<FinanceSalary[]>([]);
   const [financeSalaryProfiles, setFinanceSalaryProfiles] = useState<FinanceSalaryProfile[]>([]);
   const [financeInvoices, setFinanceInvoices] = useState<FinanceInvoice[]>([]);
+  const [financeFixedExpenses, setFinanceFixedExpenses] = useState<FinanceFixedExpense[]>([]);
   const [pendingUsers, setPendingUsers] = useState<User[]>([]);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
@@ -322,6 +351,7 @@ function LumereAppContent() {
       setFinanceSalaries([]);
       setFinanceSalaryProfiles([]);
       setFinanceInvoices([]);
+      setFinanceFixedExpenses([]);
       setPendingUsers([]);
       return;
     }
@@ -337,6 +367,7 @@ function LumereAppContent() {
       setFinanceSalaries([]);
       setFinanceSalaryProfiles([]);
       setFinanceInvoices([]);
+      setFinanceFixedExpenses([]);
       setPendingUsers([]);
       const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
         setDepartments(fetchedDepts);
@@ -358,6 +389,7 @@ function LumereAppContent() {
     setFinanceSalaries([]);
     setFinanceSalaryProfiles([]);
     setFinanceInvoices([]);
+    setFinanceFixedExpenses([]);
     setPendingUsers([]);
 
     const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
@@ -436,6 +468,16 @@ function LumereAppContent() {
         )
       : () => {};
 
+    const unsubFinanceFixedExpenses = canViewFinance(currentUser)
+      ? DataService.subscribeFinanceFixedExpenses(
+          fetchedFixed => {
+            setFinanceFixedExpenses(fetchedFixed);
+          },
+          queryCompanyId,
+          currentUser
+        )
+      : () => {};
+
     return () => {
       unsubEmployees();
       unsubDepartments();
@@ -449,6 +491,7 @@ function LumereAppContent() {
       unsubFinanceSalaries();
       unsubFinanceSalaryProfiles();
       unsubFinanceInvoices();
+      unsubFinanceFixedExpenses();
     };
   }, [subscriptionScope, queryCompanyId, activeCompanyId, currentUser]);
 
@@ -472,10 +515,13 @@ function LumereAppContent() {
   // Handler to open task modal (pushes ?task= so browser Back closes the modal naturally)
   const handleSelectTask = (taskId: string) => {
     setSelectedTaskId(taskId);
+    const preservedEmployeeId =
+      currentTab === 'employee_finance' ? selectedEmployeeFinanceId : null;
     const taskUrl = buildRouteUrl({
       tab: currentTab,
       companyId: activeCompanyId,
       taskId,
+      employeeId: preservedEmployeeId,
       includeCompanyParam: userCanSwitchCompanies,
     });
     const pushed = syncBrowserHistory(taskUrl, 'push', {
@@ -483,6 +529,7 @@ function LumereAppContent() {
       tab: currentTab,
       companyId: activeCompanyId,
       taskId,
+      employeeId: preservedEmployeeId,
     });
     if (pushed) {
       pushedTaskHistoryRef.current = taskId;
@@ -506,10 +553,13 @@ function LumereAppContent() {
     }
 
     pushedTaskHistoryRef.current = null;
+    const preservedEmployeeId =
+      currentTab === 'employee_finance' ? selectedEmployeeFinanceId : null;
     const cleanUrl = buildRouteUrl({
       tab: currentTab,
       companyId: activeCompanyId,
       taskId: null,
+      employeeId: preservedEmployeeId,
       includeCompanyParam: userCanSwitchCompanies,
     });
     syncBrowserHistory(cleanUrl, 'replace', {
@@ -517,6 +567,7 @@ function LumereAppContent() {
       tab: currentTab,
       companyId: activeCompanyId,
       taskId: null,
+      employeeId: preservedEmployeeId,
     });
   };
 
@@ -548,10 +599,20 @@ function LumereAppContent() {
     const nextTab: TabType =
       companyId === PARENT_COMPANY_ID
         ? 'group_dashboard'
-        : currentTab === 'group_dashboard' || currentTab === 'companies'
-        ? 'dashboard'
-        : currentTab;
-    navigateToRoute(nextTab, { mode: 'push', companyId, taskId: null, clearSearch: true });
+        : currentTab === 'group_dashboard' ||
+            currentTab === 'companies' ||
+            currentTab === 'employee_finance'
+          ? currentTab === 'employee_finance'
+            ? 'finance'
+            : 'dashboard'
+          : currentTab;
+    navigateToRoute(nextTab, {
+      mode: 'push',
+      companyId,
+      taskId: null,
+      employeeId: null,
+      clearSearch: true,
+    });
   };
 
   const handleTaskUpdated = (updatedTask: Task) => {
@@ -612,16 +673,18 @@ function LumereAppContent() {
       if (tsks) setTasks(tsks);
       if (equip) setEquipment(equip);
       if (canViewFinance(currentUser)) {
-        const [fEntries, fSalaries, fSalaryProfiles, fInvoices] = await Promise.all([
+        const [fEntries, fSalaries, fSalaryProfiles, fInvoices, fFixed] = await Promise.all([
           DataService.getFinanceEntries(queryCompanyId, currentUser),
           DataService.getFinanceSalaries(queryCompanyId, currentUser),
           DataService.getFinanceSalaryProfiles(queryCompanyId, currentUser),
           DataService.getFinanceInvoices(queryCompanyId, currentUser),
+          DataService.getFinanceFixedExpenses(queryCompanyId, currentUser),
         ]);
         setFinanceEntries(fEntries);
         setFinanceSalaries(fSalaries);
         setFinanceSalaryProfiles(fSalaryProfiles);
         setFinanceInvoices(fInvoices);
+        setFinanceFixedExpenses(fFixed);
       }
     } catch (err) {
       console.error('Failed to refresh collections:', err);
@@ -645,6 +708,20 @@ function LumereAppContent() {
 
   const handleSelectTabSafe = (tab: TabType) => {
     navigateToRoute(tab, { mode: 'push', taskId: null, clearSearch: true });
+  };
+
+  const handleOpenEmployeeFinance = (
+    employeeId: string,
+    returnTab: 'employees' | 'finance' = 'finance'
+  ) => {
+    if (!canViewFinance(currentUser)) return;
+    setEmployeeFinanceBackTab(returnTab);
+    navigateToRoute('employee_finance', {
+      mode: 'push',
+      employeeId,
+      taskId: null,
+      clearSearch: false,
+    });
   };
 
   const selectedTask = scopedTasks.find(t => t.id === selectedTaskId) || null;
@@ -836,10 +913,40 @@ function LumereAppContent() {
                 salaries={financeSalaries}
                 salaryProfiles={financeSalaryProfiles}
                 invoices={financeInvoices}
+                fixedExpenses={financeFixedExpenses}
                 employees={employees}
                 clients={clients}
                 projects={projects}
                 activityLogs={activityLogs}
+                onOpenEmployeeFinance={empId => handleOpenEmployeeFinance(empId, 'finance')}
+                onRefresh={handleRefreshAllCollections}
+              />
+            )}
+
+          {currentTab === 'employee_finance' &&
+            canAccessTab(currentUser, 'employee_finance') &&
+            canViewFinance(currentUser) && (
+              <EmployeeFinanceReportView
+                employeeId={selectedEmployeeFinanceId}
+                employees={employees}
+                companies={companies}
+                entries={financeEntries}
+                salaries={financeSalaries}
+                salaryProfiles={financeSalaryProfiles}
+                onSelectEmployee={empId =>
+                  navigateToRoute('employee_finance', {
+                    mode: 'replace',
+                    employeeId: empId,
+                    taskId: null,
+                  })
+                }
+                onBack={() =>
+                  navigateToRoute(employeeFinanceBackTab, {
+                    mode: 'push',
+                    taskId: null,
+                    employeeId: null,
+                  })
+                }
                 onRefresh={handleRefreshAllCollections}
               />
             )}
@@ -862,6 +969,11 @@ function LumereAppContent() {
               tasks={scopedTasks}
               departments={scopedDepartments}
               onSelectTask={handleSelectTask}
+              onOpenEmployeeFinance={
+                canViewFinance(currentUser)
+                  ? empId => handleOpenEmployeeFinance(empId, 'employees')
+                  : undefined
+              }
               onRefreshEmployees={handleRefreshAllCollections}
             />
           )}

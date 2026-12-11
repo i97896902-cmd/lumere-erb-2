@@ -59,6 +59,7 @@ test('parseRouteFromUrl handles root, aliases, unknown paths, and company/task q
     tab: null,
     companyId: null,
     taskId: null,
+    employeeId: null,
     isRoot: true,
     isUnknownPath: false,
   });
@@ -67,6 +68,16 @@ test('parseRouteFromUrl handles root, aliases, unknown paths, and company/task q
     tab: 'tasks',
     companyId: 'lumere-company',
     taskId: 'tsk-42',
+    employeeId: null,
+    isRoot: false,
+    isUnknownPath: false,
+  });
+
+  assert.deepEqual(parseRouteFromUrl('/employee-finance', '?company=lumere-company&employee=emp-99'), {
+    tab: 'employee_finance',
+    companyId: 'lumere-company',
+    taskId: null,
+    employeeId: 'emp-99',
     isRoot: false,
     isUnknownPath: false,
   });
@@ -111,6 +122,15 @@ test('buildRouteUrl builds clean URLs and omits parent company param on group-on
   assert.equal(
     buildRouteUrl({ tab: 'tasks', companyId: 'lumere-company', includeCompanyParam: false }),
     '/tasks'
+  );
+  assert.equal(
+    buildRouteUrl({
+      tab: 'employee_finance',
+      companyId: 'lumere-company',
+      employeeId: 'emp-42',
+      includeCompanyParam: true,
+    }),
+    '/employee-finance?company=lumere-company&employee=emp-42'
   );
 });
 

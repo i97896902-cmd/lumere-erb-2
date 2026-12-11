@@ -4,22 +4,19 @@ import {
   FinanceEntry,
   FinanceEntryStatus,
   FinanceEntryType,
+  FinanceFixedExpense,
   FinanceInvoice,
   FinanceInvoiceDirection,
   FinanceInvoiceItem,
   FinanceInvoiceStatus,
   FinanceSalary,
+  FinanceSalaryProfile,
   FinanceSalaryStatus,
   Project,
+  User,
 } from '../types';
 import { PARENT_COMPANY_ID } from '../config/companies';
 import { formatLocalDate } from './sanitize';
-import type {
-  DailyRevenue,
-  FinanceExpense,
-  OperatingExpense,
-  InvoiceRecord,
-} from '../types';
 
 export const FINANCE_PRIMARY_CURRENCY = 'EGP' as const;
 
@@ -44,13 +41,27 @@ export const FINANCE_CATEGORIES = [
 export const FINANCE_OPERATING_CATEGORIES = [
   'إيجار',
   'تشغيل ومرافق',
+  'إنترنت واتصالات',
   'اشتراكات وبرامج',
   'صيانة',
+  'نظافة وأمن',
+  'تأمينات وضرائب',
   'تسويق',
   'معدات',
   'نقل ولوجستيات',
   'مشتريات موردين',
   'فواتير واردة',
+  'أخرى',
+] as const;
+
+export const FINANCE_FIXED_EXPENSE_CATEGORIES = [
+  'إيجار',
+  'تشغيل ومرافق',
+  'إنترنت واتصالات',
+  'اشتراكات وبرامج',
+  'صيانة',
+  'نظافة وأمن',
+  'تأمينات وضرائب',
   'أخرى',
 ] as const;
 
@@ -1137,95 +1148,6 @@ export function dayKeyOf(date: Date, timeZone = 'Africa/Cairo'): string {
   return `${parts.year}-${String(parts.month).padStart(2, '0')}-${String(parts.day).padStart(2, '0')}`;
 }
 
-export interface FinanceSummary {
-  revenue: number;
-  salaries: number;
-  operating: number;
-  expenses: number;
-  deductions: number;
-  net: number;
-}
-
-export function computeFinanceSummary(input: {
-  revenues: DailyRevenue[];
-  salaries: { netSalary: number; month: string }[];
-  operating: OperatingExpense[];
-  expenses: FinanceExpense[];
-  month: string;
-}): FinanceSummary {
-  const revenue = roundCurrency(
-    input.revenues
-      .filter(row => (row.date || '').slice(0, 7) === input.month)
-      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
-  );
-  const salaries = roundCurrency(
-    input.salaries
-      .filter(row => row.month === input.month)
-      .reduce((sum, row) => sum + (Number(row.netSalary) > 0 ? Number(row.netSalary) : 0), 0)
-  );
-  const operating = roundCurrency(
-    input.operating
-      .filter(row =>
-        row.activeFrom <= input.month &&
-        (!row.activeTo || row.activeTo >= input.month)
-      )
-      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
-  );
-  const expenses = roundCurrency(
-    input.expenses
-      .filter(row => (row.date || '').slice(0, 7) === input.month)
-      .reduce((sum, row) => sum + (Number(row.amount) > 0 ? Number(row.amount) : 0), 0)
-  );
-  const deductions = roundCurrency(salaries + operating + expenses);
-  return {
-    revenue,
-    salaries,
-    operating,
-    expenses,
-    deductions,
-    net: roundCurrency(revenue - deductions),
-  };
-}
-
-export function invoiceDeadline(invoice: InvoiceRecord, today: Date): {
-  days: number;
-  label: string;
-  overdue: boolean;
-  tone: 'paid' | 'today' | 'soon' | 'far' | 'late';
-} {
-  if (invoice.state === 'paid') {
-    return { days: 0, label: '', overdue: false, tone: 'paid' };
-  }
-
-  const due = new Date(`${invoice.dueDate}T12:00:00Z`);
-  const todayCairo = `${dayKeyOf(today)}T12:00:00Z`;
-  const todayDate = new Date(todayCairo);
-  const days = Math.round((due.getTime() - todayDate.getTime()) / 86400000);
-
-  if (days < 0) {
-    return { days, label: `متأخر ${Math.abs(days)} أيام`, overdue: true, tone: 'late' };
-  }
-  if (days === 0) return { days, label: 'آخر يوم', overdue: false, tone: 'today' };
-  if (days === 1) return { days, label: 'غدًا', overdue: false, tone: 'soon' };
-  if (days <= 10) return { days, label: `متبقي ${days} أيام`, overdue: false, tone: 'soon' };
-  return { days, label: `متبقي ${days} يومًا`, overdue: false, tone: 'far' };
-}
-
-export function formatEGP(value: number): string {
-  const safe = Number.isFinite(Number(value)) ? Number(value) : 0;
-  const formatted = new Intl.NumberFormat('ar-EG-u-nu-latn', {
-    maximumFractionDigits: 0,
-  }).format(safe);
-  return `${formatted} ج.م`;
-}
-
-export function formatDay(date: Date): string {
-  return new Intl.DateTimeFormat('ar-EG-u-nu-latn', {
-    day: 'numeric',
-    month: 'long',
-  }).format(date);
-}
-
 export function formatCount(n: number, one: string, two: string, few: string, many: string): string {
   if (n === 1) return one;
   if (n === 2) return two;
@@ -1233,392 +1155,350 @@ export function formatCount(n: number, one: string, two: string, few: string, ma
   return `${n} ${many}`;
 }
 
-export interface UnifiedFinanceSummary {
-  month: string;
-  todayKey: string;
-  // Revenues
-  dailyRevenueToday: number;
-  monthlyRevenueFromDaily: number;
-  otherPaidIncome: number;
-  monthlyRevenue: number;
-  // Salaries
-  totalSalaries: number;
-  paidSalaries: number;
-  pendingSalaries: number;
-  // Operating & General Expenses
-  fixedOperating: number;
-  variableExpenses: number;
-  manualPaidExpenses: number;
-  manualPendingExpenses: number;
-  totalOperatingExpenses: number;
-  // Withdrawals (only paid withdrawals are deducted from realized balance)
-  paidWithdrawals: number;
-  pendingWithdrawals: number;
-  // Totals & Balances (Realized vs Due)
-  totalDeductions: number;
-  realizedNetBalance: number;
-  totalPendingObligations: number;
-  totalReceivables: number;
-  projectedNetBalance: number;
-  // Invoices (Issued vs Received)
-  issuedCount: number;
-  issuedTotal: number;
-  issuedPaid: number;
-  issuedUnpaid: number;
-  receivedCount: number;
-  receivedTotal: number;
-  receivedPaid: number;
-  receivedUnpaid: number;
-  overdueInvoicesCount: number;
+export function matchesEmployeeWithdrawal(
+  entry: Pick<FinanceEntry, 'type' | 'companyId' | 'employeeId' | 'responsiblePerson' | 'status'>,
+  employee: Pick<User, 'id' | 'uid' | 'companyId' | 'displayName' | 'fullName' | 'email'>
+): boolean {
+  if (entry.type !== 'withdrawal' || entry.status === 'cancelled') {
+    return false;
+  }
+
+  const empIdSet = new Set(
+    [employee.id, employee.uid].map(v => (v || '').trim()).filter(Boolean)
+  );
+  const entryEmpId = (entry.employeeId || '').trim();
+  if (entryEmpId) {
+    return empIdSet.has(entryEmpId);
+  }
+
+  if (
+    employee.companyId &&
+    employee.companyId !== PARENT_COMPANY_ID &&
+    entry.companyId &&
+    entry.companyId !== employee.companyId
+  ) {
+    return false;
+  }
+
+  const responsible = (entry.responsiblePerson || '').trim().toLowerCase();
+  if (!responsible) return false;
+
+  const candidateNames = [employee.displayName, employee.fullName, employee.email]
+    .map(v => (v || '').trim().toLowerCase())
+    .filter(Boolean);
+
+  return candidateNames.includes(responsible);
 }
 
-export function computeUnifiedFinanceSummary(input: {
-  revenues: DailyRevenue[];
-  operatingExpenses: OperatingExpense[];
-  expenses: FinanceExpense[];
-  entries: FinanceEntry[];
+export interface EmployeeFinanceTimelineItem {
+  id: string;
+  date: string;
+  kind: 'salary' | 'withdrawal';
+  title: string;
+  subtitle?: string;
+  amount: number;
+  baseSalary?: number;
+  bonus?: number;
+  deductions?: number;
+  status: 'paid' | 'pending' | 'overdue' | 'cancelled';
+  statusLabel: string;
+  month?: string;
+  sourceSalary?: FinanceSalary;
+  sourceEntry?: FinanceEntry;
+}
+
+export interface EmployeeFinanceReport {
+  employeeId: string;
+  currency: string;
+  fixedBaseSalary: number;
+  hasFixedProfile: boolean;
+  fixedProfileNotes?: string;
+  // Salaries
+  totalBaseSalaries: number;
+  totalNetSalaries: number;
+  paidNetSalaries: number;
+  pendingNetSalaries: number;
+  salariesCount: number;
+  paidSalariesCount: number;
+  pendingSalariesCount: number;
+  // Bonuses
+  totalBonuses: number;
+  paidBonuses: number;
+  pendingBonuses: number;
+  bonusRecordsCount: number;
+  // Deductions
+  totalDeductions: number;
+  paidDeductions: number;
+  pendingDeductions: number;
+  deductionRecordsCount: number;
+  // Withdrawals
+  totalPaidWithdrawals: number;
+  totalPendingWithdrawals: number;
+  totalWithdrawalsRequested: number;
+  withdrawalsCount: number;
+  paidWithdrawalsCount: number;
+  pendingWithdrawalsCount: number;
+  // Net Reconciliation
+  totalDisbursedToEmployee: number;
+  netAfterPaidWithdrawals: number;
+  // Filtered lists (sorted newest first)
+  salaryRows: FinanceSalary[];
+  bonusRows: FinanceSalary[];
+  deductionRows: FinanceSalary[];
+  withdrawalRows: FinanceEntry[];
+  timeline: EmployeeFinanceTimelineItem[];
+}
+
+export function computeEmployeeFinanceReport(params: {
+  employee: Pick<User, 'id' | 'uid' | 'companyId' | 'displayName' | 'fullName' | 'email'>;
+  salaryProfile?: FinanceSalaryProfile | null;
   salaries: FinanceSalary[];
-  invoices: FinanceInvoice[];
-  month?: string; // 'YYYY-MM', if empty includes all months
-  todayKey?: string;
-}): UnifiedFinanceSummary {
-  const todayKey = input.todayKey || dayKeyOf(new Date());
-  const month = (input.month ?? monthKeyOf(new Date())).trim();
-  const inMonth = (dateStr?: string) => !month || (dateStr || '').slice(0, 7) === month;
+  entries: FinanceEntry[];
+  month?: string; // optional 'YYYY-MM'
+  year?: string; // optional 'YYYY'
+  status?: 'all' | 'paid' | 'pending';
+}): EmployeeFinanceReport {
+  const {
+    employee,
+    salaryProfile,
+    salaries,
+    entries,
+    month = '',
+    year = '',
+    status = 'all',
+  } = params;
 
-  // 1. Daily & Monthly Revenues (deduplicated by id)
-  const seenRevIds = new Set<string>();
-  let dailyRevenueToday = 0;
-  let monthlyRevenueFromDaily = 0;
-  for (const row of input.revenues) {
-    if (seenRevIds.has(row.id)) continue;
-    seenRevIds.add(row.id);
-    const amt = Number.isFinite(Number(row.amount)) ? Math.max(0, Number(row.amount)) : 0;
-    const d = (row.date || '').slice(0, 10);
-    if (d === todayKey) {
-      dailyRevenueToday += amt;
-    }
-    if (inMonth(d)) {
-      monthlyRevenueFromDaily += amt;
-    }
-  }
+  const cleanMonth = month.trim();
+  const cleanYear = year.trim();
+  const empIds = new Set(
+    [employee.id, employee.uid].map(v => (v || '').trim()).filter(Boolean)
+  );
 
-  // 2. Entries (prevent double-counting linked salary/invoice entries)
-  const seenEntryIds = new Set<string>();
-  const seenSourceKeys = new Set<string>();
-  let otherPaidIncome = 0;
-  let manualPaidExpenses = 0;
-  let manualPendingExpenses = 0;
-  let paidWithdrawals = 0;
-  let pendingWithdrawals = 0;
+  const salaryRows = salaries
+    .filter(s => {
+      if (!empIds.has((s.employeeId || '').trim())) return false;
+      if (cleanMonth && s.month !== cleanMonth) return false;
+      if (cleanYear && !(s.month || '').startsWith(`${cleanYear}-`)) return false;
+      if (status !== 'all' && s.status !== status) return false;
+      return true;
+    })
+    .sort((a, b) => (b.month || '').localeCompare(a.month || ''));
 
-  for (const entry of input.entries) {
-    if (entry.status === 'cancelled') continue;
-    if (seenEntryIds.has(entry.id)) continue;
-    seenEntryIds.add(entry.id);
-
-    if (entry.sourceType && entry.sourceId) {
-      const sourceKey = `${entry.sourceType}:${entry.sourceId}`;
-      if (seenSourceKeys.has(sourceKey)) continue;
-      seenSourceKeys.add(sourceKey);
-    }
-
-    if (!inMonth(entry.date)) continue;
-    const amt = Number.isFinite(Number(entry.amount)) ? Math.max(0, Number(entry.amount)) : 0;
-
-    if (entry.type === 'income') {
-      if (entry.status === 'paid' && entry.sourceType !== 'invoice') {
-        otherPaidIncome += amt;
+  const withdrawalRows = entries
+    .filter(entry => {
+      if (!matchesEmployeeWithdrawal(entry, employee)) return false;
+      const effectiveDate = getEffectiveEntryDate(entry) || (entry.date || '').slice(0, 10);
+      if (cleanMonth && effectiveDate.slice(0, 7) !== cleanMonth) return false;
+      if (cleanYear && effectiveDate.slice(0, 4) !== cleanYear) return false;
+      if (status === 'paid' && entry.status !== 'paid') return false;
+      if (status === 'pending' && entry.status !== 'pending' && entry.status !== 'overdue') {
+        return false;
       }
-    } else if (entry.type === 'expense' || entry.type === 'operating_expense') {
-      // Skip auto-synced salary entries because salaries are computed directly from FinanceSalary
-      if (entry.sourceType === 'salary') continue;
-      if (entry.status === 'paid') {
-        manualPaidExpenses += amt;
-      } else if (entry.status === 'pending' || entry.status === 'overdue') {
-        manualPendingExpenses += amt;
-      }
-    } else if (entry.type === 'withdrawal') {
-      if (entry.status === 'paid') {
-        paidWithdrawals += amt;
-      } else if (entry.status === 'pending' || entry.status === 'overdue') {
-        pendingWithdrawals += amt;
-      }
-    }
-  }
+      return true;
+    })
+    .sort((a, b) => {
+      const dateA = getEffectiveEntryDate(a) || a.createdAt || '';
+      const dateB = getEffectiveEntryDate(b) || b.createdAt || '';
+      return dateB.localeCompare(dateA);
+    });
 
-  // 3. Monthly Salaries
-  const seenSalaryIds = new Set<string>();
-  let paidSalaries = 0;
-  let pendingSalaries = 0;
-  for (const sal of input.salaries) {
-    if (seenSalaryIds.has(sal.id)) continue;
-    seenSalaryIds.add(sal.id);
-    if (month && sal.month !== month) continue;
-    const net = Number.isFinite(Number(sal.netSalary)) ? Math.max(0, Number(sal.netSalary)) : 0;
+  let totalBaseSalaries = 0;
+  let totalNetSalaries = 0;
+  let paidNetSalaries = 0;
+  let pendingNetSalaries = 0;
+  let paidSalariesCount = 0;
+  let pendingSalariesCount = 0;
+
+  let totalBonuses = 0;
+  let paidBonuses = 0;
+  let pendingBonuses = 0;
+
+  let totalDeductions = 0;
+  let paidDeductions = 0;
+  let pendingDeductions = 0;
+
+  for (const sal of salaryRows) {
+    const base = Number.isFinite(Number(sal.baseSalary)) ? Math.max(0, Number(sal.baseSalary)) : 0;
+    const bonus = Number.isFinite(Number(sal.bonus)) ? Math.max(0, Number(sal.bonus)) : 0;
+    const ded = Number.isFinite(Number(sal.deductions)) ? Math.max(0, Number(sal.deductions)) : 0;
+    const net = Number.isFinite(Number(sal.netSalary)) ? Math.max(0, Number(sal.netSalary)) : computeSalaryNet(base, bonus, ded);
+
+    totalBaseSalaries += base;
+    totalBonuses += bonus;
+    totalDeductions += ded;
+    totalNetSalaries += net;
+
     if (sal.status === 'paid') {
-      paidSalaries += net;
+      paidNetSalaries += net;
+      paidBonuses += bonus;
+      paidDeductions += ded;
+      paidSalariesCount += 1;
     } else {
-      pendingSalaries += net;
-    }
-  }
-  const totalSalaries = roundCurrency(paidSalaries + pendingSalaries);
-
-  // 4. Operating Expenses (Fixed monthly + Variable FinanceExpense)
-  const seenOpIds = new Set<string>();
-  let fixedOperating = 0;
-  for (const op of input.operatingExpenses) {
-    if (seenOpIds.has(op.id)) continue;
-    seenOpIds.add(op.id);
-    const active = !month || (op.activeFrom <= month && (!op.activeTo || op.activeTo >= month));
-    if (!active) continue;
-    const amt = Number.isFinite(Number(op.amount)) ? Math.max(0, Number(op.amount)) : 0;
-    fixedOperating += amt;
-  }
-
-  const seenExpIds = new Set<string>();
-  let variableExpenses = 0;
-  for (const exp of input.expenses) {
-    if (seenExpIds.has(exp.id)) continue;
-    seenExpIds.add(exp.id);
-    if (!inMonth(exp.date)) continue;
-    const amt = Number.isFinite(Number(exp.amount)) ? Math.max(0, Number(exp.amount)) : 0;
-    variableExpenses += amt;
-  }
-
-  // 5. Invoices (Issued vs Received)
-  const seenInvIds = new Set<string>();
-  let issuedCount = 0;
-  let issuedTotal = 0;
-  let issuedPaid = 0;
-  let issuedUnpaid = 0;
-  let receivedCount = 0;
-  let receivedTotal = 0;
-  let receivedPaid = 0;
-  let receivedUnpaid = 0;
-  let overdueInvoicesCount = 0;
-
-  for (const inv of input.invoices) {
-    if (seenInvIds.has(inv.id)) continue;
-    seenInvIds.add(inv.id);
-    const effectiveStatus = resolveInvoiceEffectiveStatus(inv, todayKey);
-    if (effectiveStatus === 'cancelled') continue;
-    if (month && !inMonth(inv.issueDate)) continue;
-
-    const total = Number.isFinite(Number(inv.total)) ? Math.max(0, Number(inv.total)) : 0;
-    const paid = Number.isFinite(Number(inv.amountPaid))
-      ? Math.max(0, Math.min(total, Number(inv.amountPaid)))
-      : 0;
-    const remaining = effectiveStatus === 'paid' ? 0 : Math.max(0, roundCurrency(total - paid));
-
-    if (effectiveStatus === 'overdue') {
-      overdueInvoicesCount += 1;
-    }
-
-    const dir = inv.direction === 'received' ? 'received' : 'issued';
-    if (dir === 'issued') {
-      issuedCount += 1;
-      issuedTotal += total;
-      issuedPaid += effectiveStatus === 'paid' ? total : paid;
-      issuedUnpaid += remaining;
-    } else {
-      receivedCount += 1;
-      receivedTotal += total;
-      receivedPaid += effectiveStatus === 'paid' ? total : paid;
-      receivedUnpaid += remaining;
+      pendingNetSalaries += net;
+      pendingBonuses += bonus;
+      pendingDeductions += ded;
+      pendingSalariesCount += 1;
     }
   }
 
-  const monthlyRevenue = roundCurrency(monthlyRevenueFromDaily + otherPaidIncome);
-  const totalOperatingExpenses = roundCurrency(fixedOperating + variableExpenses + manualPaidExpenses);
-  const totalDeductions = roundCurrency(paidSalaries + totalOperatingExpenses + paidWithdrawals);
-  const realizedNetBalance = roundCurrency(monthlyRevenue - totalDeductions);
-  const totalPendingObligations = roundCurrency(
-    pendingSalaries + pendingWithdrawals + manualPendingExpenses + receivedUnpaid
-  );
-  const totalReceivables = roundCurrency(issuedUnpaid);
-  const projectedNetBalance = roundCurrency(
-    realizedNetBalance - totalPendingObligations + totalReceivables
-  );
+  let totalPaidWithdrawals = 0;
+  let totalPendingWithdrawals = 0;
+  let paidWithdrawalsCount = 0;
+  let pendingWithdrawalsCount = 0;
+
+  for (const w of withdrawalRows) {
+    const amt = Number.isFinite(Number(w.amount)) ? Math.max(0, Number(w.amount)) : 0;
+    if (w.status === 'paid') {
+      totalPaidWithdrawals += amt;
+      paidWithdrawalsCount += 1;
+    } else if (w.status === 'pending' || w.status === 'overdue') {
+      totalPendingWithdrawals += amt;
+      pendingWithdrawalsCount += 1;
+    }
+  }
+
+  const bonusRows = salaryRows.filter(s => (Number(s.bonus) || 0) > 0);
+  const deductionRows = salaryRows.filter(s => (Number(s.deductions) || 0) > 0);
+
+  const timeline: EmployeeFinanceTimelineItem[] = [
+    ...salaryRows.map(sal => ({
+      id: `sal-${sal.id}`,
+      date: (sal.paidAt || `${sal.month}-28`).slice(0, 10),
+      kind: 'salary' as const,
+      title: `راتب شهر ${sal.month}`,
+      subtitle: sal.notes || undefined,
+      amount: Number(sal.netSalary) || 0,
+      baseSalary: Number(sal.baseSalary) || 0,
+      bonus: Number(sal.bonus) || 0,
+      deductions: Number(sal.deductions) || 0,
+      status: sal.status,
+      statusLabel: getSalaryStatusLabel(sal.status),
+      month: sal.month,
+      sourceSalary: sal,
+    })),
+    ...withdrawalRows.map(w => ({
+      id: `wd-${w.id}`,
+      date: getEffectiveEntryDate(w) || (w.date || '').slice(0, 10),
+      kind: 'withdrawal' as const,
+      title: w.title,
+      subtitle: w.reason || w.notes || undefined,
+      amount: Number(w.amount) || 0,
+      status: w.status,
+      statusLabel: getEntryStatusLabel(w.status, 'withdrawal'),
+      sourceEntry: w,
+    })),
+  ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+  const fixedBaseSalary = salaryProfile
+    ? roundCurrency(Math.max(0, Number(salaryProfile.baseSalary) || 0))
+    : 0;
+  const roundedNetSalaries = roundCurrency(totalNetSalaries);
+  const roundedPaidWithdrawals = roundCurrency(totalPaidWithdrawals);
+  const roundedPendingWithdrawals = roundCurrency(totalPendingWithdrawals);
+  const roundedPaidNetSalaries = roundCurrency(paidNetSalaries);
 
   return {
-    month,
-    todayKey,
-    dailyRevenueToday: roundCurrency(dailyRevenueToday),
-    monthlyRevenueFromDaily: roundCurrency(monthlyRevenueFromDaily),
-    otherPaidIncome: roundCurrency(otherPaidIncome),
-    monthlyRevenue,
-    totalSalaries,
-    paidSalaries: roundCurrency(paidSalaries),
-    pendingSalaries: roundCurrency(pendingSalaries),
-    fixedOperating: roundCurrency(fixedOperating),
-    variableExpenses: roundCurrency(variableExpenses),
-    manualPaidExpenses: roundCurrency(manualPaidExpenses),
-    manualPendingExpenses: roundCurrency(manualPendingExpenses),
-    totalOperatingExpenses,
-    paidWithdrawals: roundCurrency(paidWithdrawals),
-    pendingWithdrawals: roundCurrency(pendingWithdrawals),
-    totalDeductions,
-    realizedNetBalance,
-    totalPendingObligations,
-    totalReceivables,
-    projectedNetBalance,
-    issuedCount,
-    issuedTotal: roundCurrency(issuedTotal),
-    issuedPaid: roundCurrency(issuedPaid),
-    issuedUnpaid: roundCurrency(issuedUnpaid),
-    receivedCount,
-    receivedTotal: roundCurrency(receivedTotal),
-    receivedPaid: roundCurrency(receivedPaid),
-    receivedUnpaid: roundCurrency(receivedUnpaid),
-    overdueInvoicesCount,
+    employeeId: employee.id,
+    currency: salaryProfile?.currency || salaryRows[0]?.currency || FINANCE_PRIMARY_CURRENCY,
+    fixedBaseSalary,
+    hasFixedProfile: Boolean(salaryProfile),
+    fixedProfileNotes: salaryProfile?.notes,
+    totalBaseSalaries: roundCurrency(totalBaseSalaries),
+    totalNetSalaries: roundedNetSalaries,
+    paidNetSalaries: roundedPaidNetSalaries,
+    pendingNetSalaries: roundCurrency(pendingNetSalaries),
+    salariesCount: salaryRows.length,
+    paidSalariesCount,
+    pendingSalariesCount,
+    totalBonuses: roundCurrency(totalBonuses),
+    paidBonuses: roundCurrency(paidBonuses),
+    pendingBonuses: roundCurrency(pendingBonuses),
+    bonusRecordsCount: bonusRows.length,
+    totalDeductions: roundCurrency(totalDeductions),
+    paidDeductions: roundCurrency(paidDeductions),
+    pendingDeductions: roundCurrency(pendingDeductions),
+    deductionRecordsCount: deductionRows.length,
+    totalPaidWithdrawals: roundedPaidWithdrawals,
+    totalPendingWithdrawals: roundedPendingWithdrawals,
+    totalWithdrawalsRequested: roundCurrency(roundedPaidWithdrawals + roundedPendingWithdrawals),
+    withdrawalsCount: withdrawalRows.length,
+    paidWithdrawalsCount,
+    pendingWithdrawalsCount,
+    totalDisbursedToEmployee: roundCurrency(roundedPaidNetSalaries + roundedPaidWithdrawals),
+    netAfterPaidWithdrawals: roundCurrency(roundedNetSalaries - roundedPaidWithdrawals),
+    salaryRows,
+    bonusRows,
+    deductionRows,
+    withdrawalRows,
+    timeline,
   };
 }
 
-export interface DailyReportRow {
-  date: string;
-  revenue: number;
-  expenses: number;
-  withdrawals: number;
-  net: number;
-  count: number;
+export interface FixedExpensesSummary {
+  totalCount: number;
+  activeCount: number;
+  pausedCount: number;
+  monthlyCommittedTotal: number;
+  activeOperatingMonthly: number;
+  activeGeneralMonthly: number;
 }
 
-export function computeFinanceReportByDay(input: {
-  revenues: DailyRevenue[];
-  expenses: FinanceExpense[];
-  entries: FinanceEntry[];
-  month?: string;
-}): DailyReportRow[] {
-  const month = (input.month || '').trim();
-  const map = new Map<string, DailyReportRow>();
-  const ensure = (date: string): DailyReportRow => {
-    const key = date.slice(0, 10);
-    const existing = map.get(key);
-    if (existing) return existing;
-    const row: DailyReportRow = { date: key, revenue: 0, expenses: 0, withdrawals: 0, net: 0, count: 0 };
-    map.set(key, row);
-    return row;
-  };
+export function buildFixedExpenseDueDate(monthYM: string, dueDay: number): string {
+  const cleanMonth = /^\d{4}-\d{2}$/.test((monthYM || '').trim())
+    ? monthYM.trim()
+    : getCurrentMonthYM();
+  const [yearStr, monthStr] = cleanMonth.split('-');
+  const year = Number.parseInt(yearStr, 10);
+  const monthNum = Number.parseInt(monthStr, 10);
+  const maxDayInMonth = new Date(Date.UTC(year, monthNum, 0)).getUTCDate();
+  const parsedDay = Number.isFinite(Number(dueDay)) ? Math.trunc(Number(dueDay)) : 1;
+  const clampedDay = Math.min(maxDayInMonth, Math.max(1, parsedDay));
+  return `${yearStr}-${monthStr}-${String(clampedDay).padStart(2, '0')}`;
+}
 
-  for (const rev of input.revenues) {
-    const key = (rev.date || '').slice(0, 10);
-    if (!key || (month && key.slice(0, 7) !== month)) continue;
-    const row = ensure(key);
-    row.revenue = roundCurrency(row.revenue + Math.max(0, Number(rev.amount) || 0));
-    row.count += 1;
-  }
+export function findExistingGeneratedFixedExpenseEntry(
+  entries: FinanceEntry[],
+  fixedExpenseId: string,
+  monthYM: string
+): FinanceEntry | undefined {
+  if (!fixedExpenseId || !monthYM) return undefined;
+  return entries.find(
+    e =>
+      e.sourceType === 'fixed_expense' &&
+      e.sourceId === fixedExpenseId &&
+      e.status !== 'cancelled' &&
+      (e.date || '').slice(0, 7) === monthYM
+  );
+}
 
-  for (const exp of input.expenses) {
-    const key = (exp.date || '').slice(0, 10);
-    if (!key || (month && key.slice(0, 7) !== month)) continue;
-    const row = ensure(key);
-    row.expenses = roundCurrency(row.expenses + Math.max(0, Number(exp.amount) || 0));
-    row.count += 1;
-  }
+export function computeFixedExpensesSummary(
+  fixedExpenses: FinanceFixedExpense[]
+): FixedExpensesSummary {
+  let activeCount = 0;
+  let pausedCount = 0;
+  let activeOperatingMonthly = 0;
+  let activeGeneralMonthly = 0;
 
-  for (const entry of input.entries) {
-    if (entry.status !== 'paid' || entry.sourceType === 'salary') continue;
-    const key = (entry.date || '').slice(0, 10);
-    if (!key || (month && key.slice(0, 7) !== month)) continue;
-    const amt = Math.max(0, Number(entry.amount) || 0);
-    const row = ensure(key);
-    if (entry.type === 'income' && entry.sourceType !== 'invoice') {
-      row.revenue = roundCurrency(row.revenue + amt);
-      row.count += 1;
-    } else if (entry.type === 'expense' || entry.type === 'operating_expense') {
-      row.expenses = roundCurrency(row.expenses + amt);
-      row.count += 1;
-    } else if (entry.type === 'withdrawal') {
-      row.withdrawals = roundCurrency(row.withdrawals + amt);
-      row.count += 1;
+  for (const item of fixedExpenses) {
+    const amount = Math.max(0, Number(item.amount) || 0);
+    if (item.isActive) {
+      activeCount += 1;
+      if (item.entryType === 'expense') {
+        activeGeneralMonthly += amount;
+      } else {
+        activeOperatingMonthly += amount;
+      }
+    } else {
+      pausedCount += 1;
     }
   }
 
-  return Array.from(map.values())
-    .map(r => ({ ...r, net: roundCurrency(r.revenue - r.expenses - r.withdrawals) }))
-    .sort((a, b) => b.date.localeCompare(a.date));
-}
-
-export interface MonthlyReportRow {
-  month: string;
-  revenue: number;
-  salaries: number;
-  operating: number;
-  withdrawals: number;
-  net: number;
-}
-
-export function computeFinanceReportByMonth(input: {
-  revenues: DailyRevenue[];
-  operatingExpenses: OperatingExpense[];
-  expenses: FinanceExpense[];
-  entries: FinanceEntry[];
-  salaries: FinanceSalary[];
-  invoices: FinanceInvoice[];
-}): MonthlyReportRow[] {
-  const months = new Set<string>();
-  for (const r of input.revenues) if (r.date) months.add(r.date.slice(0, 7));
-  for (const e of input.expenses) if (e.date) months.add(e.date.slice(0, 7));
-  for (const e of input.entries) if (e.date) months.add(e.date.slice(0, 7));
-  for (const s of input.salaries) if (s.month) months.add(s.month);
-
-  return Array.from(months)
-    .filter(m => /^\d{4}-\d{2}$/.test(m))
-    .sort((a, b) => b.localeCompare(a))
-    .map(month => {
-      const s = computeUnifiedFinanceSummary({ ...input, month });
-      return {
-        month,
-        revenue: s.monthlyRevenue,
-        salaries: s.paidSalaries,
-        operating: s.totalOperatingExpenses,
-        withdrawals: s.paidWithdrawals,
-        net: s.realizedNetBalance,
-      };
-    });
-}
-
-export interface CompanyReportRow {
-  companyId: string;
-  revenue: number;
-  salaries: number;
-  operating: number;
-  withdrawals: number;
-  issuedUnpaid: number;
-  receivedUnpaid: number;
-  net: number;
-}
-
-export function computeFinanceReportByCompany(input: {
-  companyIds: string[];
-  revenues: DailyRevenue[];
-  operatingExpenses: OperatingExpense[];
-  expenses: FinanceExpense[];
-  entries: FinanceEntry[];
-  salaries: FinanceSalary[];
-  invoices: FinanceInvoice[];
-  month?: string;
-}): CompanyReportRow[] {
-  return input.companyIds.map(companyId => {
-    const s = computeUnifiedFinanceSummary({
-      revenues: input.revenues.filter(r => r.companyId === companyId),
-      operatingExpenses: input.operatingExpenses.filter(o => o.companyId === companyId),
-      expenses: input.expenses.filter(e => e.companyId === companyId),
-      entries: input.entries.filter(e => e.companyId === companyId),
-      salaries: input.salaries.filter(sal => sal.companyId === companyId),
-      invoices: input.invoices.filter(inv => inv.companyId === companyId),
-      month: input.month,
-    });
-    return {
-      companyId,
-      revenue: s.monthlyRevenue,
-      salaries: s.paidSalaries,
-      operating: s.totalOperatingExpenses,
-      withdrawals: s.paidWithdrawals,
-      issuedUnpaid: s.issuedUnpaid,
-      receivedUnpaid: s.receivedUnpaid,
-      net: s.realizedNetBalance,
-    };
-  });
+  return {
+    totalCount: fixedExpenses.length,
+    activeCount,
+    pausedCount,
+    monthlyCommittedTotal: roundCurrency(activeOperatingMonthly + activeGeneralMonthly),
+    activeOperatingMonthly: roundCurrency(activeOperatingMonthly),
+    activeGeneralMonthly: roundCurrency(activeGeneralMonthly),
+  };
 }

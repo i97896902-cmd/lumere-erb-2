@@ -11,6 +11,7 @@ import {
   UserCog,
   Trash2,
   AlertCircle,
+  Wallet,
 } from 'lucide-react';
 import { Card, EmptyState } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
@@ -27,6 +28,7 @@ import { DEFAULT_SUBSIDIARY_ID } from '../../config/companies';
 import {
   canDeleteEmployee,
   canManageCompanyUsers,
+  canViewFinance,
   getAssignableRoles,
   getRoleArabicLabel,
   getUserCompanyId,
@@ -41,6 +43,7 @@ interface EmployeesViewProps {
   tasks: Task[];
   departments: Department[];
   onSelectTask: (taskId: string) => void;
+  onOpenEmployeeFinance?: (employeeId: string) => void;
   onRefreshEmployees: () => void;
 }
 
@@ -48,6 +51,7 @@ export function EmployeesView({
   employees,
   tasks,
   departments,
+  onOpenEmployeeFinance,
   onRefreshEmployees,
 }: EmployeesViewProps) {
   const { currentUser, isSuperAdmin } = useAuth();
@@ -468,8 +472,20 @@ export function EmployeesView({
                     </div>
                   </div>
 
-                  {(canEditEmp || canDeleteEmp) && (
+                  {(canEditEmp ||
+                    canDeleteEmp ||
+                    (canViewFinance(currentUser) && Boolean(onOpenEmployeeFinance))) && (
                     <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+                      {canViewFinance(currentUser) && onOpenEmployeeFinance && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenEmployeeFinance(emp.id)}
+                          className="px-2.5 py-1.5 rounded-full text-[#15803D] bg-[#E8F8EE]/80 hover:bg-[#DCFCE7] text-xs flex items-center gap-1 font-bold transition-colors cursor-pointer"
+                          title="عرض التقرير المالي للموظف (المرتب، البونص، الخصومات، السحوبات)"
+                        >
+                          <Wallet className="w-3.5 h-3.5" /> التقرير المالي
+                        </button>
+                      )}
                       {canEditEmp && (
                         <>
                           <button
