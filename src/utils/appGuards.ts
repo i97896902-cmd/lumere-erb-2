@@ -101,3 +101,15 @@ export function isFirestoreOfflineError(error: unknown): boolean {
     msg.includes('Cloud Firestore API has not been used')
   );
 }
+
+/**
+ * Identifies Firestore JS SDK internal assertion failures (such as WatchChangeAggregator
+ * TargetState ID: ca9 or AsyncQueue failure ID: b815).
+ */
+export function isFirestoreInternalAssertionError(error: unknown): boolean {
+  const msg = error instanceof Error ? error.message : String(error || '');
+  return (
+    msg.includes('INTERNAL ASSERTION FAILED') ||
+    /Unexpected state \(ID:\s*(ca9|b815)\)/i.test(msg)
+  );
+}

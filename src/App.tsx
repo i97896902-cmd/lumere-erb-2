@@ -6,6 +6,7 @@ import { Sidebar, TabType } from './components/layout/Sidebar';
 import { Navbar } from './components/layout/Navbar';
 import { MobileBottomNav } from './components/layout/MobileBottomNav';
 import { OfflineIndicator, PWAInstallBanner } from './components/ui/PWAInstallButton';
+import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { GroupDashboardView } from './pages/dashboard/GroupDashboardView';
 import { CompaniesManagementView } from './pages/organization/CompaniesManagementView';
 import { DashboardView } from './pages/dashboard/DashboardView';
@@ -324,11 +325,53 @@ function LumereAppContent() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [activityLogs, setActivityLogs] = useState<ActivityLog[]>([]);
 
+  const currentUserId = currentUser?.id ?? null;
+  const currentUserRole = currentUser?.role ?? null;
+  const currentUserEmail = currentUser?.email ?? null;
+  const currentUserCompanyId = currentUser?.companyId ?? null;
+  const currentUserStatus = currentUser?.status ?? null;
+  const currentUserRef = useRef<User | null>(currentUser);
+  currentUserRef.current = currentUser;
+
+  const effectiveScopeCompanyId = queryCompanyId || activeCompanyId;
+  const permissionActor = useMemo(
+    () =>
+      currentUserId && currentUserRole && currentUserStatus
+        ? {
+            id: currentUserId,
+            role: currentUserRole,
+            email: currentUserEmail || '',
+            companyId: currentUserCompanyId || '',
+            status: currentUserStatus,
+          }
+        : null,
+    [
+      currentUserId,
+      currentUserRole,
+      currentUserEmail,
+      currentUserCompanyId,
+      currentUserStatus,
+    ]
+  );
+
+  const allowActivityLogs = useMemo(
+    () => canViewActivityLogs(permissionActor, effectiveScopeCompanyId),
+    [permissionActor, effectiveScopeCompanyId]
+  );
+  const allowPendingUsers = useMemo(
+    () => canManageCompanyUsers(permissionActor, effectiveScopeCompanyId),
+    [permissionActor, effectiveScopeCompanyId]
+  );
+  const allowFinance = useMemo(
+    () => canViewFinance(permissionActor),
+    [permissionActor]
+  );
+
   const subscriptionScope = getFirestoreSubscriptionScope({
     loading,
     isAuthenticated: AUTH_DISABLED ? Boolean(currentUser) : Boolean(firebaseUser && currentUser),
     isProfileIncomplete,
-    status: currentUser?.status,
+    status: currentUserStatus,
   });
 
   // Real-time subscriptions gated on auth + active company scope (resets state on company switch)
@@ -392,6 +435,8 @@ function LumereAppContent() {
     setFinanceFixedExpenses([]);
     setPendingUsers([]);
 
+    const actorForFinance = currentUserRef.current;
+
     const unsubDepartments = DataService.subscribeDepartments(fetchedDepts => {
       setDepartments(fetchedDepts);
     }, queryCompanyId);
@@ -404,7 +449,7 @@ function LumereAppContent() {
       setTasks(fetchedTasks);
     }, queryCompanyId);
 
-    const unsubLogs = canViewActivityLogs(currentUser, queryCompanyId || activeCompanyId)
+    const unsubLogs = allowActivityLogs
       ? DataService.subscribeActivityLogs(fetchedLogs => {
           setActivityLogs(fetchedLogs);
         }, queryCompanyId)
@@ -422,59 +467,59 @@ function LumereAppContent() {
       setEquipment(fetchedEquipment);
     }, queryCompanyId);
 
-    const unsubPendingUsers = canManageCompanyUsers(currentUser, queryCompanyId || activeCompanyId)
+    const unsubPendingUsers = allowPendingUsers
       ? DataService.subscribePendingUsers(fetchedPending => {
           setPendingUsers(fetchedPending);
         }, queryCompanyId)
       : () => {};
 
-    const unsubFinanceEntries = canViewFinance(currentUser)
+    const unsubFinanceEntries = allowFinance
       ? DataService.subscribeFinanceEntries(
           fetchedEntries => {
             setFinanceEntries(fetchedEntries);
           },
           queryCompanyId,
-          currentUser
+          actorForFinance
         )
       : () => {};
 
-    const unsubFinanceSalaries = canViewFinance(currentUser)
+    const unsubFinanceSalaries = allowFinance
       ? DataService.subscribeFinanceSalaries(
           fetchedSalaries => {
             setFinanceSalaries(fetchedSalaries);
           },
           queryCompanyId,
-          currentUser
+          actorForFinance
         )
       : () => {};
 
-    const unsubFinanceSalaryProfiles = canViewFinance(currentUser)
+    const unsubFinanceSalaryProfiles = allowFinance
       ? DataService.subscribeFinanceSalaryProfiles(
           fetchedProfiles => {
             setFinanceSalaryProfiles(fetchedProfiles);
           },
           queryCompanyId,
-          currentUser
+          actorForFinance
         )
       : () => {};
 
-    const unsubFinanceInvoices = canViewFinance(currentUser)
+    const unsubFinanceInvoices = allowFinance
       ? DataService.subscribeFinanceInvoices(
           fetchedInvoices => {
             setFinanceInvoices(fetchedInvoices);
           },
           queryCompanyId,
-          currentUser
+          actorForFinance
         )
       : () => {};
 
-    const unsubFinanceFixedExpenses = canViewFinance(currentUser)
+    const unsubFinanceFixedExpenses = allowFinance
       ? DataService.subscribeFinanceFixedExpenses(
           fetchedFixed => {
             setFinanceFixedExpenses(fetchedFixed);
           },
           queryCompanyId,
-          currentUser
+          actorForFinance
         )
       : () => {};
 
@@ -493,24 +538,24 @@ function LumereAppContent() {
       unsubFinanceInvoices();
       unsubFinanceFixedExpenses();
     };
-  }, [subscriptionScope, queryCompanyId, activeCompanyId, currentUser]);
+  }, [subscriptionScope, queryCompanyId, allowActivityLogs, allowPendingUsers, allowFinance]);
 
   // Subscribe to Notifications for Current Active User
   useEffect(() => {
-    if (subscriptionScope !== 'full' || !currentUser) {
+    if (subscriptionScope !== 'full' || !currentUserId || !currentUserRole) {
       setNotifications([]);
       return;
     }
     const unsubNotifs = DataService.subscribeNotifications(
-      currentUser.id,
-      currentUser.role,
+      currentUserId,
+      currentUserRole,
       userNotifs => {
         setNotifications(userNotifs);
       },
       queryCompanyId
     );
     return () => unsubNotifs();
-  }, [subscriptionScope, currentUser, queryCompanyId]);
+  }, [subscriptionScope, currentUserId, currentUserRole, queryCompanyId]);
 
   // Handler to open task modal (pushes ?task= so browser Back closes the modal naturally)
   const handleSelectTask = (taskId: string) => {
@@ -1058,12 +1103,14 @@ function LumereAppContent() {
 
 export default function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <CompanyProvider>
-          <LumereAppContent />
-        </CompanyProvider>
-      </AuthProvider>
-    </ToastProvider>
+    <ErrorBoundary>
+      <ToastProvider>
+        <AuthProvider>
+          <CompanyProvider>
+            <LumereAppContent />
+          </CompanyProvider>
+        </AuthProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   );
 }

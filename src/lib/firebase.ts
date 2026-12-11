@@ -4,8 +4,7 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
   getFirestore,
   initializeFirestore,
-  persistentLocalCache,
-  persistentMultipleTabManager,
+  memoryLocalCache,
   enableNetwork,
   setLogLevel,
   doc,
@@ -46,38 +45,27 @@ export const app = initializeApp(firebaseConfig);
 function createFirestoreClient(): Firestore {
   const isBrowser = typeof window !== 'undefined';
   if (isBrowser) {
-    // Offline-cached mode handles transient >10s Watch delays gracefully via persistentLocalCache
-    // and OfflineIndicator; real request/rule failures are surfaced via handleFirestoreError and AuthContext.
     setLogLevel('silent');
   }
 
-  // Allow fast WebChannel streaming with automatic buffering-proxy detection so streams
-  // do not stall on forced XHR long-polling or reverse proxies.
-  const baseSettings: FirestoreSettings = isBrowser
+  // Use memoryLocalCache to avoid IndexedDB Watch target/resume-token corruption and
+  // multi-tab primary-lease races (INTERNAL ASSERTION FAILED ca9/b815), while keeping
+  // experimentalAutoDetectLongPolling for reliable streaming behind buffering proxies.
+  const firestoreSettings: FirestoreSettings = isBrowser
     ? {
+        localCache: memoryLocalCache(),
         experimentalAutoDetectLongPolling: true,
         ignoreUndefinedProperties: true,
       }
-    : { ignoreUndefinedProperties: true };
-
-  if (isBrowser) {
-    try {
-      const persistentSettings: FirestoreSettings = {
-        ...baseSettings,
-        localCache: persistentLocalCache({ tabManager: persistentMultipleTabManager() }),
+    : {
+        localCache: memoryLocalCache(),
+        ignoreUndefinedProperties: true,
       };
-      return firestoreDatabaseId
-        ? initializeFirestore(app, persistentSettings, firestoreDatabaseId)
-        : initializeFirestore(app, persistentSettings);
-    } catch {
-      // Fall back to memory cache if IndexedDB / multi-tab locking is unavailable
-    }
-  }
 
   try {
     return firestoreDatabaseId
-      ? initializeFirestore(app, baseSettings, firestoreDatabaseId)
-      : initializeFirestore(app, baseSettings);
+      ? initializeFirestore(app, firestoreSettings, firestoreDatabaseId)
+      : initializeFirestore(app, firestoreSettings);
   } catch {
     return firestoreDatabaseId ? getFirestore(app, firestoreDatabaseId) : getFirestore(app);
   }
@@ -160,15 +148,25 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+let inFlightNetworkEnable: Promise<void> | null = null;
+
 export async function ensureFirestoreNetwork(): Promise<void> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return;
   }
-  try {
-    await enableNetwork(db);
-  } catch {
-    // Non-blocking: browser may still be offline
+  if (inFlightNetworkEnable) {
+    return inFlightNetworkEnable;
   }
+  inFlightNetworkEnable = (async () => {
+    try {
+      await enableNetwork(db);
+    } catch {
+      // Non-blocking: browser may still be offline
+    } finally {
+      inFlightNetworkEnable = null;
+    }
+  })();
+  return inFlightNetworkEnable;
 }
 
 // Validate Firestore connectivity non-blockingly at startup
@@ -195,14 +193,4 @@ export async function testConnection(): Promise<boolean> {
 
 if (typeof window !== 'undefined') {
   void testConnection();
-  window.addEventListener('online', () => {
-    void ensureFirestoreNetwork();
-  });
-  if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') {
-        void ensureFirestoreNetwork();
-      }
-    });
-  }
 }

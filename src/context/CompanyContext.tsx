@@ -82,9 +82,13 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     return PARENT_COMPANY_ID;
   });
 
+  const isAuthenticatedActive = Boolean(
+    !loading && currentUser && isActiveStatus(currentUser.status)
+  );
+
   // Subscribe to companies collection only for active authenticated users
   useEffect(() => {
-    if (loading || !currentUser || !isActiveStatus(currentUser.status)) {
+    if (!isAuthenticatedActive) {
       setCompanies(CORE_COMPANIES);
       setLoadingCompanies(false);
       return;
@@ -104,7 +108,7 @@ export function CompanyProvider({ children }: { children: React.ReactNode }) {
     );
 
     return () => unsub();
-  }, [loading, currentUser, userCanSwitch, assignedCompanyId]);
+  }, [isAuthenticatedActive, userCanSwitch, assignedCompanyId]);
 
   // Enforce strict company lock for non-SUPER_ADMIN users
   const activeCompanyId = useMemo(() => {

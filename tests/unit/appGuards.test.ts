@@ -188,3 +188,23 @@ test('isFirestoreOfflineError detects offline, unavailable, and backend timeout 
     false
   );
 });
+
+test('isFirestoreInternalAssertionError detects Firestore SDK ca9 and b815 assertion errors', async () => {
+  const { isFirestoreInternalAssertionError } = await import('../../src/utils/appGuards');
+  assert.equal(
+    isFirestoreInternalAssertionError(
+      new Error('FIRESTORE (12.19.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: ca9) CONTEXT: {"N":-1,"targetId":1008}')
+    ),
+    true
+  );
+  assert.equal(
+    isFirestoreInternalAssertionError(
+      new Error('FIRESTORE (12.19.0) INTERNAL ASSERTION FAILED: Unexpected state (ID: b815)')
+    ),
+    true
+  );
+  assert.equal(
+    isFirestoreInternalAssertionError(new Error('Missing or insufficient permissions.')),
+    false
+  );
+});
