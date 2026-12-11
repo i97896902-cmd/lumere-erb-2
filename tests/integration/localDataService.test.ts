@@ -392,16 +392,33 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
       type: 'withdrawal',
       category: 'مسحوبات شخصية',
       title: 'مسحوبات الإدارة',
+      reason: 'توزيع أرباح',
+      responsiblePerson: 'يوسف المدير',
       amount: 1500,
       currency: 'EGP',
       date: '2026-03-07',
-      status: 'paid',
+      status: 'pending',
     },
     superAdmin
   );
   assert.equal(manualEntry.companyId, 'nex-aura');
   assert.equal(operatingEntry.type, 'operating_expense');
   assert.equal(withdrawalEntry.type, 'withdrawal');
+  assert.equal(withdrawalEntry.disbursedAt, undefined);
+
+  await LocalDataService.updateFinanceEntry(withdrawalEntry.id, { status: 'paid' }, superAdmin);
+  const disbursedWithdrawal = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).find(
+    e => e.id === withdrawalEntry.id
+  );
+  assert.ok(disbursedWithdrawal?.disbursedAt);
+
+  await LocalDataService.reviewFinanceEntry(operatingEntry.id, superAdmin, 'nex-aura');
+  const reviewedOp = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).find(
+    e => e.id === operatingEntry.id
+  );
+  assert.equal(reviewedOp?.reviewedBy, superAdmin.id);
+  assert.ok(reviewedOp?.reviewedAt);
+
   await LocalDataService.updateFinanceEntry(manualEntry.id, { amount: 18000 }, superAdmin);
   const loadedEntriesAfterEdit = await LocalDataService.getFinanceEntries('nex-aura', superAdmin);
   assert.equal(loadedEntriesAfterEdit.find(e => e.id === manualEntry.id)?.amount, 18000);
@@ -487,7 +504,7 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   assert.equal(salarySyncedEntries.length, 1);
   assert.equal(salarySyncedEntries[0].amount, 13500);
 
-  // Create invoice and record partial + full payments -> updates 1 linked income entry (no double counting)
+  // Create outgoing invoice and record partial + full payments -> updates 1 linked income entry (no double counting)
   const financeClient = await LocalDataService.createClient(
     {
       companyId: 'nex-aura',
@@ -503,9 +520,11 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   const invoiceRecord = await LocalDataService.createFinanceInvoice(
     {
       companyId: 'nex-aura',
+      direction: 'outgoing',
       invoiceNumber: 'INV-2026-001',
       clientId: financeClient.id,
       clientName: financeClient.name,
+      description: 'تطوير بوابة الدفع',
       issueDate: '2026-03-01',
       dueDate: '2026-03-15',
       items: [{ description: 'تطوير بوابة الدفع', quantity: 1, unitPrice: 20000 }],
@@ -532,18 +551,47 @@ test('Full CRUD, Workflow, Multi-Company Isolation & RBAC Integration Suite', as
   assert.equal(invoiceSyncedEntries.length, 1);
   assert.equal(invoiceSyncedEntries[0].amount, 22000);
 
+  // Incoming invoice without clientId syncs as operating_expense under 'فواتير واردة'
+  const incomingBill = await LocalDataService.createFinanceInvoice(
+    {
+      companyId: 'nex-aura',
+      direction: 'incoming',
+      invoiceNumber: 'BILL-2026-001',
+      clientName: 'مورد الخوادم',
+      description: 'اشتراك البنية التحتية',
+      issueDate: '2026-03-10',
+      dueDate: '2026-03-20',
+      items: [{ description: 'خوادم', quantity: 1, unitPrice: 4000 }],
+      taxPercent: 0,
+      amountPaid: 4000,
+      paidAt: '2026-03-10',
+      currency: 'EGP',
+      status: 'paid',
+    },
+    superAdmin,
+    { syncFinanceEntry: true }
+  );
+  const incomingSyncedEntries = (await LocalDataService.getFinanceEntries('nex-aura', superAdmin)).filter(
+    e => e.sourceType === 'invoice' && e.sourceId === incomingBill.id
+  );
+  assert.equal(incomingSyncedEntries.length, 1);
+  assert.equal(incomingSyncedEntries[0].type, 'operating_expense');
+  assert.equal(incomingSyncedEntries[0].category, 'فواتير واردة');
+  assert.equal(incomingSyncedEntries[0].amount, 4000);
+
   // Activity logs from finance actions never leak monetary amounts or salary/client numbers
   const postFinanceLogs = (await LocalDataService.getActivityLogs('nex-aura')).filter(l =>
     l.action.includes('Finance') || l.action.includes('Salary') || l.action.includes('Invoice')
   );
-  assert.ok(postFinanceLogs.length >= 3);
+  assert.ok(postFinanceLogs.length >= 4);
   for (const log of postFinanceLogs) {
     assert.equal(/\d{3,}/.test(`${log.target} ${log.metadata || ''}`), false);
   }
 
-  // Deleting salary & invoice cleans up linked finance entries
+  // Deleting salary & invoices cleans up linked finance entries
   await LocalDataService.deleteFinanceSalary(salaryRecord.id, superAdmin, 'nex-aura');
   await LocalDataService.deleteFinanceInvoice(invoiceRecord.id, superAdmin, 'nex-aura');
+  await LocalDataService.deleteFinanceInvoice(incomingBill.id, superAdmin, 'nex-aura');
   await LocalDataService.deleteFinanceEntry(manualEntry.id, superAdmin, 'nex-aura');
   await LocalDataService.deleteFinanceEntry(operatingEntry.id, superAdmin, 'nex-aura');
   await LocalDataService.deleteFinanceEntry(withdrawalEntry.id, superAdmin, 'nex-aura');

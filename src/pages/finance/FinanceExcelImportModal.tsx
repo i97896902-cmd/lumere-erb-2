@@ -89,6 +89,9 @@ export function FinanceExcelImportModal({
             currency: row.currency,
             date: row.date,
             status: row.status,
+            reason: row.reason,
+            responsiblePerson: row.responsiblePerson,
+            disbursedAt: row.disbursedAt,
             clientId: row.clientId,
             projectId: row.projectId,
             paymentMethod: row.paymentMethod,
@@ -116,7 +119,7 @@ export function FinanceExcelImportModal({
       isOpen={isOpen}
       onClose={handleClose}
       title="استيراد حركات مالية من Excel"
-      subtitle="ارفع ملف (.xlsx) متوافق مع قالب التصدير لمعاينة السجلات والتحقق منها قبل الحفظ"
+      subtitle="ارفع ملف (.xlsx) متوافق مع قالب التصدير لمعاينة السجلات والتحقق منها قبل الحفظ (العملة الافتراضية: جنيه مصري)"
       maxWidth="3xl"
     >
       <div className="space-y-4" dir="rtl">
@@ -126,7 +129,7 @@ export function FinanceExcelImportModal({
             {fileName ? `الملف المختار: ${fileName}` : 'اضغط لاختيار ملف Excel (.xlsx)'}
           </span>
           <span className="text-[11px] text-slate-500">
-            الأعمدة المدعومة: التاريخ، النوع (إيرادات / مصروفات / مصاريف تشغيلية / مسحوبات)، التصنيف، العنوان، المبلغ، العملة، الحالة، العميل، المشروع، طريقة الدفع، ملاحظات
+            الأعمدة المدعومة: التاريخ، النوع (إيرادات / مصروفات / مصاريف تشغيلية / مسحوبات)، التصنيف، العنوان، المبلغ، الحالة، السبب، المسؤول عنه، تاريخ الصرف الفعلي، العميل، المشروع، طريقة الدفع، ملاحظات
           </span>
           <input
             type="file"

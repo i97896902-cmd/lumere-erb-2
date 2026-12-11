@@ -320,7 +320,7 @@
     },
     "FinanceEntry": {
       "title": "FinanceEntry",
-      "description": "SUPER_ADMIN-only subsidiary-scoped financial revenue or expense transaction",
+      "description": "SUPER_ADMIN-only subsidiary-scoped financial revenue, expense, operating expense, or withdrawal transaction",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -336,6 +336,12 @@
         "projectId": { "type": "string", "maxLength": 128 },
         "paymentMethod": { "type": "string", "maxLength": 100 },
         "notes": { "type": "string", "maxLength": 2000 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "responsiblePerson": { "type": "string", "maxLength": 150 },
+        "disbursedAt": { "type": "string", "maxLength": 64 },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByName": { "type": "string", "maxLength": 150 },
+        "reviewedAt": { "type": "string", "maxLength": 64 },
         "sourceType": { "type": "string", "enum": ["salary", "invoice"] },
         "sourceId": { "type": "string", "maxLength": 128 },
         "createdBy": { "type": "string", "maxLength": 128 },
@@ -388,17 +394,20 @@
     },
     "FinanceInvoice": {
       "title": "FinanceInvoice",
-      "description": "SUPER_ADMIN-only subsidiary-scoped client invoice record",
+      "description": "SUPER_ADMIN-only subsidiary-scoped outgoing client or incoming supplier invoice record",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "companyId": { "type": "string", "minLength": 2, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "direction": { "type": "string", "enum": ["outgoing", "incoming"] },
         "invoiceNumber": { "type": "string", "minLength": 1, "maxLength": 80 },
-        "clientId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "clientId": { "type": "string", "maxLength": 128 },
         "clientName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1000 },
         "projectId": { "type": "string", "maxLength": 128 },
         "issueDate": { "type": "string", "minLength": 1, "maxLength": 50 },
         "dueDate": { "type": "string", "minLength": 1, "maxLength": 50 },
+        "paidAt": { "type": "string", "maxLength": 64 },
         "items": { "type": "array" },
         "subtotal": { "type": "number" },
         "taxPercent": { "type": "number" },
@@ -411,7 +420,7 @@
         "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
         "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 }
       },
-      "required": ["companyId", "invoiceNumber", "clientId", "clientName", "issueDate", "dueDate", "items", "subtotal", "taxPercent", "total", "amountPaid", "currency", "status", "createdBy"]
+      "required": ["companyId", "invoiceNumber", "clientName", "issueDate", "dueDate", "items", "subtotal", "taxPercent", "total", "amountPaid", "currency", "status", "createdBy"]
     }
   },
   "firestore": {

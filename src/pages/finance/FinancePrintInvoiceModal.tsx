@@ -5,6 +5,9 @@ import { Modal } from '../../components/ui/Modal';
 import { Button } from '../../components/ui/Button';
 import {
   formatFinanceAmount,
+  getInvoiceDirection,
+  getInvoiceDirectionLabel,
+  getInvoicePaymentStateLabel,
   getInvoiceStatusLabel,
   resolveInvoiceEffectiveStatus,
   roundCurrency,
@@ -27,7 +30,10 @@ export function FinancePrintInvoiceModal({
 }: FinancePrintInvoiceModalProps) {
   if (!invoice) return null;
 
+  const direction = getInvoiceDirection(invoice);
+  const isIncoming = direction === 'incoming';
   const effectiveStatus = resolveInvoiceEffectiveStatus(invoice);
+  const paymentStateLabel = getInvoicePaymentStateLabel(invoice);
   const taxAmount = roundCurrency((invoice.subtotal * (Number(invoice.taxPercent) || 0)) / 100);
   const remaining = Math.max(0, roundCurrency((Number(invoice.total) || 0) - (Number(invoice.amountPaid) || 0)));
 
@@ -35,7 +41,7 @@ export function FinancePrintInvoiceModal({
     <Modal
       isOpen={Boolean(invoice)}
       onClose={onClose}
-      title={`فاتورة رقم ${invoice.invoiceNumber}`}
+      title={`${getInvoiceDirectionLabel(direction)} رقم ${invoice.invoiceNumber}`}
       subtitle="معاينة رسمية قابلة للطباعة"
       maxWidth="3xl"
     >
@@ -59,34 +65,43 @@ export function FinancePrintInvoiceModal({
             </div>
 
             <div className="text-right sm:text-left space-y-1">
-              <p className="text-xs font-semibold text-slate-400">فاتورة ضريبية / مطالبة مالية</p>
+              <p className="text-xs font-semibold text-slate-400">
+                {isIncoming ? 'فاتورة واردة — مورد / جهة خارجية' : 'فاتورة صادرة — مطالبة عميل'}
+              </p>
               <p className="text-base font-extrabold text-slate-900 font-mono">
                 {invoice.invoiceNumber}
               </p>
-              <span
-                className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
-                  effectiveStatus === 'paid'
-                    ? 'bg-emerald-50 text-emerald-700'
-                    : effectiveStatus === 'overdue'
-                    ? 'bg-rose-50 text-rose-700'
-                    : 'bg-slate-100 text-slate-700'
-                }`}
-              >
-                {getInvoiceStatusLabel(effectiveStatus)}
-              </span>
+              <div className="flex items-center sm:justify-end gap-1.5">
+                <span
+                  className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                    effectiveStatus === 'paid'
+                      ? 'bg-emerald-50 text-emerald-700'
+                      : effectiveStatus === 'overdue'
+                      ? 'bg-rose-50 text-rose-700'
+                      : 'bg-slate-100 text-slate-700'
+                  }`}
+                >
+                  {paymentStateLabel} ({getInvoiceStatusLabel(effectiveStatus)})
+                </span>
+              </div>
             </div>
           </div>
 
-          {/* Client & Dates */}
+          {/* Client/Vendor & Dates */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="rounded-xl bg-slate-50 p-4 space-y-1.5">
-              <p className="text-[11px] font-semibold text-slate-400">بيانات العميل</p>
+              <p className="text-[11px] font-semibold text-slate-400">
+                {isIncoming ? 'بيانات المورد / الجهة' : 'بيانات العميل'}
+              </p>
               <p className="font-bold text-slate-900 text-sm">
                 {client?.name || invoice.clientName}
               </p>
               {client?.company && <p className="text-slate-600">{client.company}</p>}
               {client?.phone && <p className="text-slate-500 font-mono">{client.phone}</p>}
               {client?.email && <p className="text-slate-500">{client.email}</p>}
+              {invoice.description && (
+                <p className="text-slate-600 pt-1">الوصف: {invoice.description}</p>
+              )}
               {project && (
                 <p className="text-emerald-700 font-semibold pt-1">المشروع: {project.name}</p>
               )}
@@ -102,9 +117,15 @@ export function FinancePrintInvoiceModal({
                 <span className="text-slate-500">تاريخ الاستحقاق:</span>
                 <span className="font-semibold text-slate-900 tabular-nums">{invoice.dueDate}</span>
               </div>
+              {invoice.paidAt && (
+                <div className="flex justify-between">
+                  <span className="text-slate-500">تاريخ السداد:</span>
+                  <span className="font-semibold text-emerald-700 tabular-nums">{invoice.paidAt}</span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-500">العملة:</span>
-                <span className="font-semibold text-slate-900">{invoice.currency}</span>
+                <span className="font-semibold text-slate-900">جنيه مصري (EGP)</span>
               </div>
             </div>
           </div>

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Wallet,
   TrendingUp,
@@ -19,23 +19,25 @@ import {
   AlertCircle,
   RotateCcw,
   Eye,
+  ShieldCheck,
   BarChart3,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Calendar,
 } from 'lucide-react';
 import {
+  ActivityLog,
   Client,
-  DailyRevenue,
   FinanceEntry,
   FinanceEntryStatus,
   FinanceEntryType,
-  FinanceExpense,
   FinanceInvoice,
+  FinanceInvoiceDirection,
   FinanceInvoiceItem,
   FinanceInvoiceStatus,
   FinanceSalary,
   FinanceSalaryProfile,
   FinanceSalaryStatus,
-  InvoiceDirection,
-  OperatingExpense,
   Project,
   User,
 } from '../../types';
@@ -48,25 +50,27 @@ import { canManageFinance, canViewFinance, isActiveStatus } from '../../utils/rb
 import { formatLocalDate } from '../../utils/sanitize';
 import {
   FINANCE_CATEGORIES,
-  FINANCE_CURRENCIES,
+  FINANCE_OPERATING_CATEGORIES,
   FINANCE_PAYMENT_METHODS,
+  FINANCE_PRIMARY_CURRENCY,
+  FINANCE_WITHDRAWAL_REASONS,
+  computeDailyFinanceSeries,
   computeEntriesSummary,
-  computeFinanceReportByCompany,
-  computeFinanceReportByDay,
-  computeFinanceReportByMonth,
+  computeFinanceOverview,
   computeInvoiceTotals,
+  computeMonthlyFinanceReport,
   computeSalaryNet,
-  computeUnifiedFinanceSummary,
-  dayKeyOf,
   filterFinanceEntries,
-  formatEGP,
   formatFinanceAmount,
   getCurrentMonthYM,
   getEntryStatusLabel,
   getEntryTypeLabel,
+  getInvoiceDirection,
+  getInvoiceDirectionLabel,
+  getInvoicePaymentStateLabel,
   getInvoiceStatusLabel,
   getSalaryStatusLabel,
-  monthKeyOf,
+  isInvoiceSettled,
   resolveInvoiceEffectiveStatus,
   roundCurrency,
   suggestNextInvoiceNumber,
@@ -78,7 +82,8 @@ import { Modal } from '../../components/ui/Modal';
 import { Input, Select, Textarea } from '../../components/ui/Input';
 import { FinancePrintInvoiceModal } from './FinancePrintInvoiceModal';
 import { FinanceExcelImportModal } from './FinanceExcelImportModal';
-import { OverviewTab } from './OverviewTab';
+import { FinanceEntryReviewModal } from './FinanceEntryReviewModal';
+import { FinanceReportsTab } from './FinanceReportsTab';
 
 interface FinanceViewProps {
   entries: FinanceEntry[];
@@ -88,10 +93,18 @@ interface FinanceViewProps {
   employees: User[];
   clients: Client[];
   projects: Project[];
+  activityLogs?: ActivityLog[];
   onRefresh: () => void;
 }
 
-type FinanceInnerTab = 'overview' | 'entries' | 'salaries' | 'invoices' | 'reports';
+type FinanceInnerTab =
+  | 'overview'
+  | 'revenues'
+  | 'operating_expenses'
+  | 'withdrawals'
+  | 'salaries'
+  | 'invoices'
+  | 'reports';
 
 type DeleteConfirmTarget =
   | { kind: 'entry'; item: FinanceEntry }
@@ -149,6 +162,7 @@ export function FinanceView({
   employees,
   clients,
   projects,
+  activityLogs = [],
   onRefresh,
 }: FinanceViewProps) {
   const { currentUser, isSuperAdmin } = useAuth();
@@ -162,31 +176,10 @@ export function FinanceView({
   } = useCompany();
   const { showToast } = useToast();
 
-  // Internal tabs & unified month scope
+  // Internal tabs
   const [activeTab, setActiveTab] = useState<FinanceInnerTab>('overview');
-  const [selectedMonth, setSelectedMonth] = useState<string>(() => monthKeyOf(new Date()));
   const [isExporting, setIsExporting] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
-  const [overviewSearch, setOverviewSearch] = useState('');
-  const [focusRevenue, setFocusRevenue] = useState<(() => void) | null>(null);
-  const [reviewEntry, setReviewEntry] = useState<FinanceEntry | null>(null);
-  const [reportScope, setReportScope] = useState<'day' | 'month' | 'company'>('day');
-
-  // Real-time streams for DailyRevenue, OperatingExpense, FinanceExpense
-  const [dailyRevenues, setDailyRevenues] = useState<DailyRevenue[]>([]);
-  const [operatingExpenses, setOperatingExpenses] = useState<OperatingExpense[]>([]);
-  const [directExpenses, setDirectExpenses] = useState<FinanceExpense[]>([]);
-
-  useEffect(() => {
-    if (!currentUser) return;
-    const queryCompanyId = isGroupView ? null : activeCompanyId;
-    const unsubs = [
-      DataService.subscribeDailyRevenues(setDailyRevenues, queryCompanyId, undefined, currentUser),
-      DataService.subscribeOperatingExpenses(setOperatingExpenses, queryCompanyId, currentUser),
-      DataService.subscribeFinanceExpenses(setDirectExpenses, queryCompanyId, undefined, currentUser),
-    ];
-    return () => unsubs.forEach(unsub => unsub());
-  }, [currentUser, isGroupView, activeCompanyId]);
 
   // Lookup maps
   const companyMap = useMemo(() => Object.fromEntries(companies.map(c => [c.id, c])), [companies]);
@@ -197,7 +190,7 @@ export function FinanceView({
     [salaryProfiles]
   );
 
-  // Company-scoped baseline data (Group View shows all subsidiaries; Subsidiary View shows active subsidiary)
+  // Company-scoped baseline data
   const scopedEntries = useMemo(
     () => (isGroupView ? entries : entries.filter(e => e.companyId === activeCompanyId)),
     [entries, isGroupView, activeCompanyId]
@@ -211,42 +204,31 @@ export function FinanceView({
     [invoices, isGroupView, activeCompanyId]
   );
 
-  const todayKey = dayKeyOf(new Date());
-  const unified = useMemo(
+  const todayStr = formatLocalDate(new Date());
+  const overview = useMemo(
     () =>
-      computeUnifiedFinanceSummary({
-        revenues: dailyRevenues,
-        operatingExpenses,
-        expenses: directExpenses,
+      computeFinanceOverview({
         entries: scopedEntries,
         salaries: scopedSalaries,
         invoices: scopedInvoices,
-        month: selectedMonth,
-        todayKey,
+        todayStr,
       }),
-    [
-      dailyRevenues,
-      operatingExpenses,
-      directExpenses,
-      scopedEntries,
-      scopedSalaries,
-      scopedInvoices,
-      selectedMonth,
-      todayKey,
-    ]
+    [scopedEntries, scopedSalaries, scopedInvoices, todayStr]
   );
 
   // ==========================================
-  // TAB 1 STATE: ENTRIES
+  // TAB 1 STATE: OVERVIEW / LEDGER
   // ==========================================
   const [entrySearch, setEntrySearch] = useState('');
   const [entryCompanyFilter, setEntryCompanyFilter] = useState<string>('all');
+  const [entryDayFilter, setEntryDayFilter] = useState<string>('');
   const [entryMonthFilter, setEntryMonthFilter] = useState<string>('');
   const [entryStartDate, setEntryStartDate] = useState<string>('');
   const [entryEndDate, setEntryEndDate] = useState<string>('');
   const [entryTypeFilter, setEntryTypeFilter] = useState<'all' | FinanceEntryType>('all');
   const [entryStatusFilter, setEntryStatusFilter] = useState<'all' | FinanceEntryStatus>('all');
 
+  // Shared Entry Modal (Add/Edit Income, Expense, Operating Expense, or Withdrawal)
   const [isEntryModalOpen, setIsEntryModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState<FinanceEntry | null>(null);
   const [entryCompanyId, setEntryCompanyId] = useState(defaultWriteCompanyId);
@@ -254,17 +236,48 @@ export function FinanceView({
   const [entryCategory, setEntryCategory] = useState<string>('عملاء');
   const [entryTitle, setEntryTitle] = useState('');
   const [entryAmount, setEntryAmount] = useState('');
-  const [entryCurrency, setEntryCurrency] = useState('EGP');
   const [entryDate, setEntryDate] = useState(() => formatLocalDate(new Date()));
   const [entryStatus, setEntryStatus] = useState<FinanceEntryStatus>('paid');
+  const [entryReason, setEntryReason] = useState('');
+  const [entryResponsiblePerson, setEntryResponsiblePerson] = useState('');
+  const [entryDisbursedAt, setEntryDisbursedAt] = useState(() => formatLocalDate(new Date()));
   const [entryClientId, setEntryClientId] = useState('');
   const [entryProjectId, setEntryProjectId] = useState('');
   const [entryPaymentMethod, setEntryPaymentMethod] = useState('تحويل بنكي');
   const [entryNotes, setEntryNotes] = useState('');
   const [isSavingEntry, setIsSavingEntry] = useState(false);
 
+  // Review / Audit Detail Modal
+  const [reviewingEntry, setReviewingEntry] = useState<FinanceEntry | null>(null);
+  const [isMarkingReviewed, setIsMarkingReviewed] = useState(false);
+
   // ==========================================
-  // TAB 2 STATE: SALARIES
+  // TAB 2 STATE: REVENUES (DAILY -> MONTHLY)
+  // ==========================================
+  const [revenueMonth, setRevenueMonth] = useState<string>(() => getCurrentMonthYM());
+  const [revenueCompanyFilter, setRevenueCompanyFilter] = useState<string>('all');
+  const [revenueSelectedDay, setRevenueSelectedDay] = useState<string>('');
+
+  // ==========================================
+  // TAB 3 STATE: OPERATING EXPENSES
+  // ==========================================
+  const [opExSearch, setOpExSearch] = useState('');
+  const [opExCompanyFilter, setOpExCompanyFilter] = useState<string>('all');
+  const [opExCategoryFilter, setOpExCategoryFilter] = useState<string>('all');
+  const [opExMonthFilter, setOpExMonthFilter] = useState<string>('');
+  const [opExStatusFilter, setOpExStatusFilter] = useState<'all' | FinanceEntryStatus>('all');
+
+  // ==========================================
+  // TAB 4 STATE: WITHDRAWALS
+  // ==========================================
+  const [wdSearch, setWdSearch] = useState('');
+  const [wdCompanyFilter, setWdCompanyFilter] = useState<string>('all');
+  const [wdStatusFilter, setWdStatusFilter] = useState<'all' | FinanceEntryStatus>('all');
+  const [wdMonthFilter, setWdMonthFilter] = useState<string>('');
+  const [disbursingWithdrawalId, setDisbursingWithdrawalId] = useState<string | null>(null);
+
+  // ==========================================
+  // TAB 5 STATE: SALARIES
   // ==========================================
   const [salaryMonthFilter, setSalaryMonthFilter] = useState<string>(() => getCurrentMonthYM());
   const [salaryShowAllMonths, setSalaryShowAllMonths] = useState(false);
@@ -280,7 +293,6 @@ export function FinanceView({
   const [salaryBase, setSalaryBase] = useState('0');
   const [salaryBonus, setSalaryBonus] = useState('0');
   const [salaryDeductions, setSalaryDeductions] = useState('0');
-  const [salaryCurrency, setSalaryCurrency] = useState('EGP');
   const [salaryStatus, setSalaryStatus] = useState<FinanceSalaryStatus>('pending');
   const [salaryPaidAt, setSalaryPaidAt] = useState(() => formatLocalDate(new Date()));
   const [salaryNotes, setSalaryNotes] = useState('');
@@ -292,7 +304,6 @@ export function FinanceView({
   const [profileCompanyId, setProfileCompanyId] = useState(defaultWriteCompanyId);
   const [profileEmployeeId, setProfileEmployeeId] = useState('');
   const [profileBaseSalary, setProfileBaseSalary] = useState('0');
-  const [profileCurrency, setProfileCurrency] = useState('EGP');
   const [profileNotes, setProfileNotes] = useState('');
   const [profileSyncPending, setProfileSyncPending] = useState(true);
   const [isSavingProfile, setIsSavingProfile] = useState(false);
@@ -303,29 +314,35 @@ export function FinanceView({
   const [isMarkingSalaryPaid, setIsMarkingSalaryPaid] = useState(false);
 
   // ==========================================
-  // TAB 3 STATE: INVOICES
+  // TAB 6 STATE: INVOICES (OUTGOING + INCOMING)
   // ==========================================
+  const [invoiceDirectionFilter, setInvoiceDirectionFilter] = useState<
+    'all' | FinanceInvoiceDirection
+  >('all');
   const [invoiceSearch, setInvoiceSearch] = useState('');
   const [invoiceCompanyFilter, setInvoiceCompanyFilter] = useState<string>('all');
-  const [invoiceDirectionFilter, setInvoiceDirectionFilter] = useState<'all' | InvoiceDirection>('all');
+  const [invoicePaymentFilter, setInvoicePaymentFilter] = useState<'all' | 'settled' | 'unsettled'>(
+    'all'
+  );
   const [invoiceStatusFilter, setInvoiceStatusFilter] = useState<'all' | FinanceInvoiceStatus>('all');
 
   const [isInvoiceModalOpen, setIsInvoiceModalOpen] = useState(false);
   const [editingInvoice, setEditingInvoice] = useState<FinanceInvoice | null>(null);
-  const [invDirection, setInvDirection] = useState<InvoiceDirection>('issued');
+  const [invDirection, setInvDirection] = useState<FinanceInvoiceDirection>('outgoing');
   const [invCompanyId, setInvCompanyId] = useState(defaultWriteCompanyId);
   const [invNumber, setInvNumber] = useState('');
   const [invClientId, setInvClientId] = useState('');
-  const [invPartyName, setInvPartyName] = useState('');
+  const [invVendorName, setInvVendorName] = useState('');
+  const [invDescription, setInvDescription] = useState('');
   const [invProjectId, setInvProjectId] = useState('');
   const [invIssueDate, setInvIssueDate] = useState(() => formatLocalDate(new Date()));
   const [invDueDate, setInvDueDate] = useState(() => formatLocalDate(new Date()));
+  const [invPaidAt, setInvPaidAt] = useState(() => formatLocalDate(new Date()));
   const [invItems, setInvItems] = useState<FinanceInvoiceItem[]>([
     { description: '', quantity: 1, unitPrice: 0 },
   ]);
   const [invTaxPercent, setInvTaxPercent] = useState('0');
   const [invAmountPaid, setInvAmountPaid] = useState('0');
-  const [invCurrency, setInvCurrency] = useState('EGP');
   const [invStatus, setInvStatus] = useState<FinanceInvoiceStatus>('sent');
   const [invNotes, setInvNotes] = useState('');
   const [invSyncEntry, setInvSyncEntry] = useState(true);
@@ -335,18 +352,20 @@ export function FinanceView({
   const [paymentAddAmount, setPaymentAddAmount] = useState('');
   const [paymentSyncEntry, setPaymentSyncEntry] = useState(true);
   const [isRecordingPayment, setIsRecordingPayment] = useState(false);
+  const [settlingInvoiceId, setSettlingInvoiceId] = useState<string | null>(null);
 
   const [printInvoice, setPrintInvoice] = useState<FinanceInvoice | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<DeleteConfirmTarget>(null);
   const [isDeleting, setIsDeleting] = useState(false);
 
   // ==========================================
-  // FILTERED LISTS
+  // COMPUTED DATA PER TAB
   // ==========================================
   const filteredEntries = useMemo(
     () =>
       filterFinanceEntries(scopedEntries, {
         companyId: isGroupView ? entryCompanyFilter : activeCompanyId,
+        day: entryDayFilter,
         month: entryMonthFilter,
         startDate: entryStartDate,
         endDate: entryEndDate,
@@ -361,6 +380,7 @@ export function FinanceView({
       isGroupView,
       entryCompanyFilter,
       activeCompanyId,
+      entryDayFilter,
       entryMonthFilter,
       entryStartDate,
       entryEndDate,
@@ -377,6 +397,136 @@ export function FinanceView({
     [filteredEntries]
   );
 
+  // Tab 2: Daily -> Monthly Revenue & Linked Monthly Salaries
+  const revenueCompanyScope = isGroupView ? revenueCompanyFilter : activeCompanyId;
+  const monthlyRevenueReport = useMemo(
+    () =>
+      computeMonthlyFinanceReport({
+        entries: scopedEntries,
+        salaries: scopedSalaries,
+        invoices: scopedInvoices,
+        month: revenueMonth || getCurrentMonthYM(),
+        companyId: revenueCompanyScope,
+      }),
+    [scopedEntries, scopedSalaries, scopedInvoices, revenueMonth, revenueCompanyScope]
+  );
+
+  const revenueDailyRows = useMemo(
+    () =>
+      computeDailyFinanceSeries({
+        entries: scopedEntries,
+        salaries: scopedSalaries,
+        invoices: scopedInvoices,
+        month: revenueMonth,
+        companyId: revenueCompanyScope,
+      }),
+    [scopedEntries, scopedSalaries, scopedInvoices, revenueMonth, revenueCompanyScope]
+  );
+
+  const revenueEntriesList = useMemo(
+    () =>
+      filterFinanceEntries(scopedEntries, {
+        companyId: revenueCompanyScope,
+        type: 'income',
+        month: revenueMonth,
+        day: revenueSelectedDay,
+        clientsMap: clientMap,
+        projectsMap: projectMap,
+      }),
+    [scopedEntries, revenueCompanyScope, revenueMonth, revenueSelectedDay, clientMap, projectMap]
+  );
+
+  const selectedDayIncome = useMemo(() => {
+    const targetDay = revenueSelectedDay || todayStr;
+    const match = revenueDailyRows.find(r => r.date === targetDay);
+    if (match) return match.income;
+    const allDays = computeDailyFinanceSeries({
+      entries: scopedEntries,
+      salaries: scopedSalaries,
+      invoices: scopedInvoices,
+      companyId: revenueCompanyScope,
+    });
+    return allDays.find(r => r.date === targetDay)?.income ?? 0;
+  }, [
+    revenueSelectedDay,
+    todayStr,
+    revenueDailyRows,
+    scopedEntries,
+    scopedSalaries,
+    scopedInvoices,
+    revenueCompanyScope,
+  ]);
+
+  // Tab 3: Operating Expenses
+  const filteredOpEx = useMemo(() => {
+    const list = filterFinanceEntries(scopedEntries, {
+      companyId: isGroupView ? opExCompanyFilter : activeCompanyId,
+      type: 'operating_expense',
+      month: opExMonthFilter,
+      status: opExStatusFilter,
+      search: opExSearch,
+      clientsMap: clientMap,
+      projectsMap: projectMap,
+    });
+    if (opExCategoryFilter !== 'all') {
+      return list.filter(e => e.category === opExCategoryFilter);
+    }
+    return list;
+  }, [
+    scopedEntries,
+    isGroupView,
+    opExCompanyFilter,
+    activeCompanyId,
+    opExMonthFilter,
+    opExStatusFilter,
+    opExSearch,
+    opExCategoryFilter,
+    clientMap,
+    projectMap,
+  ]);
+
+  const opExSummary = useMemo(() => computeEntriesSummary(filteredOpEx), [filteredOpEx]);
+
+  const opExCategoryTotals = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of filteredOpEx) {
+      if (e.status !== 'paid') continue;
+      map.set(e.category, roundCurrency((map.get(e.category) || 0) + (Number(e.amount) || 0)));
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1]);
+  }, [filteredOpEx]);
+
+  // Tab 4: Withdrawals
+  const filteredWithdrawals = useMemo(
+    () =>
+      filterFinanceEntries(scopedEntries, {
+        companyId: isGroupView ? wdCompanyFilter : activeCompanyId,
+        type: 'withdrawal',
+        month: wdMonthFilter,
+        status: wdStatusFilter,
+        search: wdSearch,
+        clientsMap: clientMap,
+        projectsMap: projectMap,
+      }),
+    [
+      scopedEntries,
+      isGroupView,
+      wdCompanyFilter,
+      activeCompanyId,
+      wdMonthFilter,
+      wdStatusFilter,
+      wdSearch,
+      clientMap,
+      projectMap,
+    ]
+  );
+
+  const withdrawalsSummary = useMemo(
+    () => computeEntriesSummary(filteredWithdrawals),
+    [filteredWithdrawals]
+  );
+
+  // Tab 5: Salaries + Month Revenue Link
   const filteredSalaries = useMemo(() => {
     const q = salarySearch.trim().toLowerCase();
     return scopedSalaries.filter(sal => {
@@ -400,6 +550,26 @@ export function FinanceView({
     salarySearch,
   ]);
 
+  const salaryMonthReportLink = useMemo(
+    () =>
+      computeMonthlyFinanceReport({
+        entries: scopedEntries,
+        salaries: scopedSalaries,
+        invoices: scopedInvoices,
+        month: salaryMonthFilter || getCurrentMonthYM(),
+        companyId: isGroupView ? salaryCompanyFilter : activeCompanyId,
+      }),
+    [
+      scopedEntries,
+      scopedSalaries,
+      scopedInvoices,
+      salaryMonthFilter,
+      isGroupView,
+      salaryCompanyFilter,
+      activeCompanyId,
+    ]
+  );
+
   const fixedSalaryEmployees = useMemo(() => {
     const q = salarySearch.trim().toLowerCase();
     return employees.filter(emp => {
@@ -417,22 +587,31 @@ export function FinanceView({
     });
   }, [employees, isGroupView, activeCompanyId, salaryCompanyFilter, salarySearch]);
 
+  // Tab 6: Invoices
   const filteredInvoices = useMemo(() => {
     const q = invoiceSearch.trim().toLowerCase();
     return scopedInvoices.filter(inv => {
       if (isGroupView && invoiceCompanyFilter !== 'all' && inv.companyId !== invoiceCompanyFilter) {
         return false;
       }
-      const dir = inv.direction === 'received' ? 'received' : 'issued';
-      if (invoiceDirectionFilter !== 'all' && dir !== invoiceDirectionFilter) {
+      if (invoiceDirectionFilter !== 'all' && getInvoiceDirection(inv) !== invoiceDirectionFilter) {
         return false;
       }
-      const effectiveStatus = resolveInvoiceEffectiveStatus(inv);
+      const effectiveStatus = resolveInvoiceEffectiveStatus(inv, todayStr);
+      if (invoicePaymentFilter === 'settled' && effectiveStatus !== 'paid') {
+        return false;
+      }
+      if (
+        invoicePaymentFilter === 'unsettled' &&
+        (effectiveStatus === 'paid' || effectiveStatus === 'cancelled')
+      ) {
+        return false;
+      }
       if (invoiceStatusFilter !== 'all' && effectiveStatus !== invoiceStatusFilter) {
         return false;
       }
       if (q) {
-        const hay = `${inv.invoiceNumber} ${inv.clientName} ${inv.notes || ''}`.toLowerCase();
+        const hay = `${inv.invoiceNumber} ${inv.clientName} ${inv.description || ''}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -442,61 +621,11 @@ export function FinanceView({
     isGroupView,
     invoiceCompanyFilter,
     invoiceDirectionFilter,
+    invoicePaymentFilter,
     invoiceStatusFilter,
     invoiceSearch,
+    todayStr,
   ]);
-
-  const dailyReportRows = useMemo(
-    () =>
-      computeFinanceReportByDay({
-        revenues: dailyRevenues,
-        expenses: directExpenses,
-        entries: scopedEntries,
-        month: selectedMonth,
-      }),
-    [dailyRevenues, directExpenses, scopedEntries, selectedMonth]
-  );
-
-  const monthlyReportRows = useMemo(
-    () =>
-      computeFinanceReportByMonth({
-        revenues: dailyRevenues,
-        operatingExpenses,
-        expenses: directExpenses,
-        entries: scopedEntries,
-        salaries: scopedSalaries,
-        invoices: scopedInvoices,
-      }),
-    [dailyRevenues, operatingExpenses, directExpenses, scopedEntries, scopedSalaries, scopedInvoices]
-  );
-
-  const companyReportRows = useMemo(
-    () =>
-      computeFinanceReportByCompany({
-        companyIds: (isGroupView ? subsidiaries.map(s => s.id) : [activeCompanyId]).filter(
-          id => id && id !== PARENT_COMPANY_ID
-        ),
-        revenues: dailyRevenues,
-        operatingExpenses,
-        expenses: directExpenses,
-        entries: scopedEntries,
-        salaries: scopedSalaries,
-        invoices: scopedInvoices,
-        month: selectedMonth,
-      }),
-    [
-      isGroupView,
-      subsidiaries,
-      activeCompanyId,
-      dailyRevenues,
-      operatingExpenses,
-      directExpenses,
-      scopedEntries,
-      scopedSalaries,
-      scopedInvoices,
-      selectedMonth,
-    ]
-  );
 
   // Early hard guard (SUPER_ADMIN only)
   if (!isSuperAdmin || !canViewFinance(currentUser) || !canManageFinance(currentUser)) {
@@ -538,23 +667,35 @@ export function FinanceView({
   };
 
   // ==========================================
-  // HANDLERS: ENTRIES CRUD
+  // HANDLERS: ENTRIES CRUD + REVIEW + DISBURSE
   // ==========================================
-  const openCreateEntryModal = () => {
-    const defaultCid = isGroupView
-      ? entryCompanyFilter !== 'all'
-        ? entryCompanyFilter
-        : defaultWriteCompanyId
-      : defaultWriteCompanyId;
+  const openCreateEntryModal = (
+    presetType: FinanceEntryType = 'income',
+    presetCompany?: string,
+    presetDate?: string
+  ) => {
+    const defaultCid =
+      presetCompany && presetCompany !== 'all'
+        ? presetCompany
+        : isGroupView
+        ? entryCompanyFilter !== 'all'
+          ? entryCompanyFilter
+          : defaultWriteCompanyId
+        : defaultWriteCompanyId;
+
     setEditingEntry(null);
     setEntryCompanyId(defaultCid);
-    setEntryType('income');
-    setEntryCategory('عملاء');
+    setEntryType(presetType);
+    setEntryCategory(getDefaultCategoryForType(presetType));
     setEntryTitle('');
     setEntryAmount('');
-    setEntryCurrency('EGP');
-    setEntryDate(formatLocalDate(new Date()));
-    setEntryStatus('paid');
+    setEntryDate(presetDate || formatLocalDate(new Date()));
+    setEntryStatus(presetType === 'withdrawal' ? 'pending' : 'paid');
+    setEntryReason(presetType === 'withdrawal' ? FINANCE_WITHDRAWAL_REASONS[0] : '');
+    setEntryResponsiblePerson(
+      presetType === 'withdrawal' ? currentUser?.displayName || '' : ''
+    );
+    setEntryDisbursedAt(formatLocalDate(new Date()));
     setEntryClientId('');
     setEntryProjectId('');
     setEntryPaymentMethod('تحويل بنكي');
@@ -569,9 +710,11 @@ export function FinanceView({
     setEntryCategory(entry.category);
     setEntryTitle(entry.title);
     setEntryAmount(String(entry.amount));
-    setEntryCurrency(entry.currency || 'EGP');
     setEntryDate((entry.date || formatLocalDate(new Date())).slice(0, 10));
     setEntryStatus(entry.status);
+    setEntryReason(entry.reason || '');
+    setEntryResponsiblePerson(entry.responsiblePerson || '');
+    setEntryDisbursedAt((entry.disbursedAt || entry.date || formatLocalDate(new Date())).slice(0, 10));
     setEntryClientId(entry.clientId || '');
     setEntryProjectId(entry.projectId || '');
     setEntryPaymentMethod(entry.paymentMethod || 'تحويل بنكي');
@@ -584,55 +727,67 @@ export function FinanceView({
     if (!currentUser) return;
     const numericAmount = Number(entryAmount);
     if (!entryTitle.trim()) {
-      showToast('يرجى إدخال عنوان الحركة المالية', 'error');
+      showToast('يرجى إدخال عنوان أو بيان الحركة المالية', 'error');
       return;
     }
     if (!Number.isFinite(numericAmount) || numericAmount <= 0) {
       showToast('يرجى إدخال مبلغ صحيح أكبر من صفر', 'error');
       return;
     }
+    if (entryType === 'withdrawal') {
+      if (!entryReason.trim()) {
+        showToast('يرجى إدخال سبب المسحوب', 'error');
+        return;
+      }
+      if (!entryResponsiblePerson.trim()) {
+        showToast('يرجى تحديد الشخص المسؤول عن المسحوب', 'error');
+        return;
+      }
+    }
 
     setIsSavingEntry(true);
     try {
+      const payloadCommon = {
+        type: entryType,
+        category: entryCategory.trim() || getDefaultCategoryForType(entryType),
+        title: entryTitle.trim(),
+        amount: numericAmount,
+        currency: FINANCE_PRIMARY_CURRENCY,
+        date: entryDate,
+        status: entryStatus,
+        reason: entryType === 'withdrawal' || entryReason.trim() ? entryReason.trim() || undefined : undefined,
+        responsiblePerson:
+          entryType === 'withdrawal' || entryResponsiblePerson.trim()
+            ? entryResponsiblePerson.trim() || undefined
+            : undefined,
+        disbursedAt:
+          entryType === 'withdrawal' && entryStatus === 'paid'
+            ? entryDisbursedAt || entryDate
+            : undefined,
+        clientId: entryClientId || undefined,
+        projectId: entryProjectId || undefined,
+        paymentMethod: entryPaymentMethod.trim() || undefined,
+        notes: entryNotes.trim() || undefined,
+      };
+
       if (editingEntry) {
         await DataService.updateFinanceEntry(
           editingEntry.id,
-          {
-            companyId: editingEntry.companyId,
-            type: entryType,
-            category: entryCategory.trim() || 'أخرى',
-            title: entryTitle.trim(),
-            amount: numericAmount,
-            currency: entryCurrency,
-            date: entryDate,
-            status: entryStatus,
-            clientId: entryClientId || undefined,
-            projectId: entryProjectId || undefined,
-            paymentMethod: entryPaymentMethod.trim() || undefined,
-            notes: entryNotes.trim() || undefined,
-          },
+          { companyId: editingEntry.companyId, ...payloadCommon },
           currentUser
         );
         showToast('تم تحديث الحركة المالية بنجاح', 'success');
       } else {
         await DataService.createFinanceEntry(
-          {
-            companyId: entryCompanyId,
-            type: entryType,
-            category: entryCategory.trim() || 'أخرى',
-            title: entryTitle.trim(),
-            amount: numericAmount,
-            currency: entryCurrency,
-            date: entryDate,
-            status: entryStatus,
-            clientId: entryClientId || undefined,
-            projectId: entryProjectId || undefined,
-            paymentMethod: entryPaymentMethod.trim() || undefined,
-            notes: entryNotes.trim() || undefined,
-          },
+          { companyId: entryCompanyId, ...payloadCommon },
           currentUser
         );
-        showToast('تم إضافة الحركة المالية بنجاح', 'success');
+        showToast(
+          entryType === 'withdrawal' && entryStatus !== 'paid'
+            ? 'تم تسجيل المسحوب (قيد الانتظار — لن يُخصم من الرصيد إلا عند الصرف الفعلي)'
+            : 'تم تسجيل الحركة المالية بنجاح',
+          'success'
+        );
       }
       setIsEntryModalOpen(false);
       onRefresh();
@@ -643,18 +798,68 @@ export function FinanceView({
     }
   };
 
+  const handleExecuteWithdrawal = async (entry: FinanceEntry) => {
+    if (!currentUser) return;
+    setDisbursingWithdrawalId(entry.id);
+    try {
+      const today = formatLocalDate(new Date());
+      await DataService.updateFinanceEntry(
+        entry.id,
+        {
+          status: 'paid',
+          disbursedAt: today,
+        },
+        currentUser
+      );
+      showToast(
+        `تم تنفيذ الصرف الفعلي للمسحوب (${formatFinanceAmount(entry.amount)}) وخصمه من الرصيد المتاح`,
+        'success'
+      );
+      setReviewingEntry(null);
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تنفيذ صرف المسحوب', 'error');
+    } finally {
+      setDisbursingWithdrawalId(null);
+    }
+  };
+
+  const handleApproveEntryReview = async (entry: FinanceEntry) => {
+    if (!currentUser) return;
+    setIsMarkingReviewed(true);
+    try {
+      await DataService.reviewFinanceEntry(entry.id, currentUser, entry.companyId);
+      showToast('تم اعتماد مراجعة وتدقيق الحركة المالية بنجاح', 'success');
+      setReviewingEntry(prev =>
+        prev && prev.id === entry.id
+          ? {
+              ...prev,
+              reviewedBy: currentUser.id,
+              reviewedByName: currentUser.displayName || currentUser.email,
+              reviewedAt: new Date().toISOString(),
+            }
+          : prev
+      );
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر اعتماد المراجعة', 'error');
+    } finally {
+      setIsMarkingReviewed(false);
+    }
+  };
+
   // ==========================================
   // HANDLERS: SALARIES CRUD + BULK GENERATE
   // ==========================================
   const resolveEmployeeDefaultBaseSalary = (empId: string): { baseSalary: number; currency: string } => {
     const profile = salaryProfileByEmployeeId[empId];
     if (profile) {
-      return { baseSalary: profile.baseSalary, currency: profile.currency || 'EGP' };
+      return { baseSalary: profile.baseSalary, currency: FINANCE_PRIMARY_CURRENCY };
     }
     const prev = salaries
       .filter(s => s.employeeId === empId)
       .sort((a, b) => b.month.localeCompare(a.month))[0];
-    return { baseSalary: prev?.baseSalary ?? 0, currency: prev?.currency || 'EGP' };
+    return { baseSalary: prev?.baseSalary ?? 0, currency: FINANCE_PRIMARY_CURRENCY };
   };
 
   const handleGenerateMonthlySalaries = async () => {
@@ -694,7 +899,6 @@ export function FinanceView({
           .filter(s => s.employeeId === emp.id && s.month < targetMonth)
           .sort((a, b) => b.month.localeCompare(a.month));
         const resolvedBase = profile ? profile.baseSalary : (prevSalaries[0]?.baseSalary ?? 0);
-        const resolvedCurrency = profile ? profile.currency : (prevSalaries[0]?.currency ?? 'EGP');
 
         await DataService.createFinanceSalary(
           {
@@ -705,7 +909,7 @@ export function FinanceView({
             baseSalary: resolvedBase,
             bonus: 0,
             deductions: 0,
-            currency: resolvedCurrency,
+            currency: FINANCE_PRIMARY_CURRENCY,
             status: 'pending',
           },
           currentUser
@@ -738,13 +942,12 @@ export function FinanceView({
     const chosenEmp = emp || cidEmployees[0];
     const defaults = chosenEmp
       ? resolveEmployeeDefaultBaseSalary(chosenEmp.id)
-      : { baseSalary: 0, currency: 'EGP' };
+      : { baseSalary: 0, currency: FINANCE_PRIMARY_CURRENCY };
     const existingProfile = chosenEmp ? salaryProfileByEmployeeId[chosenEmp.id] : undefined;
 
     setProfileCompanyId(cid);
     setProfileEmployeeId(chosenEmp?.id || '');
     setProfileBaseSalary(String(defaults.baseSalary));
-    setProfileCurrency(defaults.currency);
     setProfileNotes(existingProfile?.notes || '');
     setProfileSyncPending(true);
     setIsProfileModalOpen(true);
@@ -772,7 +975,7 @@ export function FinanceView({
           employeeId: emp.id,
           employeeName: emp.displayName || emp.fullName || emp.email,
           baseSalary: baseNum,
-          currency: profileCurrency,
+          currency: FINANCE_PRIMARY_CURRENCY,
           notes: profileNotes.trim() || undefined,
         },
         currentUser,
@@ -800,7 +1003,7 @@ export function FinanceView({
     const firstEmp = cidEmployees[0];
     const defaults = firstEmp
       ? resolveEmployeeDefaultBaseSalary(firstEmp.id)
-      : { baseSalary: 0, currency: 'EGP' };
+      : { baseSalary: 0, currency: FINANCE_PRIMARY_CURRENCY };
 
     setEditingSalary(null);
     setSalaryCompanyId(cid);
@@ -809,7 +1012,6 @@ export function FinanceView({
     setSalaryBase(String(defaults.baseSalary));
     setSalaryBonus('0');
     setSalaryDeductions('0');
-    setSalaryCurrency(defaults.currency);
     setSalaryStatus('pending');
     setSalaryPaidAt(formatLocalDate(new Date()));
     setSalaryNotes('');
@@ -826,7 +1028,6 @@ export function FinanceView({
     setSalaryBase(String(sal.baseSalary));
     setSalaryBonus(String(sal.bonus));
     setSalaryDeductions(String(sal.deductions));
-    setSalaryCurrency(sal.currency || 'EGP');
     setSalaryStatus(sal.status);
     setSalaryPaidAt((sal.paidAt || formatLocalDate(new Date())).slice(0, 10));
     setSalaryNotes(sal.notes || '');
@@ -858,7 +1059,7 @@ export function FinanceView({
             baseSalary: baseVal,
             bonus: Number(salaryBonus) || 0,
             deductions: Number(salaryDeductions) || 0,
-            currency: salaryCurrency,
+            currency: FINANCE_PRIMARY_CURRENCY,
             status: salaryStatus,
             paidAt: salaryStatus === 'paid' ? salaryPaidAt : undefined,
             notes: salaryNotes.trim() || undefined,
@@ -873,7 +1074,7 @@ export function FinanceView({
               employeeId: emp.id,
               employeeName: emp.displayName || emp.fullName || emp.email,
               baseSalary: baseVal,
-              currency: salaryCurrency,
+              currency: FINANCE_PRIMARY_CURRENCY,
             },
             currentUser
           );
@@ -889,7 +1090,7 @@ export function FinanceView({
             baseSalary: baseVal,
             bonus: Number(salaryBonus) || 0,
             deductions: Number(salaryDeductions) || 0,
-            currency: salaryCurrency,
+            currency: FINANCE_PRIMARY_CURRENCY,
             status: salaryStatus,
             paidAt: salaryStatus === 'paid' ? salaryPaidAt : undefined,
             notes: salaryNotes.trim() || undefined,
@@ -904,7 +1105,7 @@ export function FinanceView({
               employeeId: emp.id,
               employeeName: emp.displayName || emp.fullName || emp.email,
               baseSalary: baseVal,
-              currency: salaryCurrency,
+              currency: FINANCE_PRIMARY_CURRENCY,
             },
             currentUser
           );
@@ -944,9 +1145,9 @@ export function FinanceView({
   };
 
   // ==========================================
-  // HANDLERS: INVOICES CRUD + PAYMENT
+  // HANDLERS: INVOICES CRUD + PAYMENT / SETTLE
   // ==========================================
-  const openCreateInvoiceModal = (direction: InvoiceDirection = 'issued') => {
+  const openCreateInvoiceModal = (presetDirection: FinanceInvoiceDirection = 'outgoing') => {
     const cid = isGroupView
       ? invoiceCompanyFilter !== 'all'
         ? invoiceCompanyFilter
@@ -958,18 +1159,19 @@ export function FinanceView({
     due.setDate(due.getDate() + 14);
 
     setEditingInvoice(null);
-    setInvDirection(direction);
+    setInvDirection(presetDirection);
     setInvCompanyId(cid);
-    setInvNumber(suggestNextInvoiceNumber(invoices, cid));
-    setInvClientId(direction === 'issued' ? cidClients[0]?.id || '' : '');
-    setInvPartyName(direction === 'issued' ? cidClients[0]?.name || '' : '');
+    setInvNumber(suggestNextInvoiceNumber(invoices, cid, new Date().getFullYear(), presetDirection));
+    setInvClientId(presetDirection === 'outgoing' ? cidClients[0]?.id || '' : '');
+    setInvVendorName('');
+    setInvDescription('');
     setInvProjectId('');
     setInvIssueDate(today);
     setInvDueDate(formatLocalDate(due));
+    setInvPaidAt(today);
     setInvItems([{ description: '', quantity: 1, unitPrice: 0 }]);
     setInvTaxPercent('0');
     setInvAmountPaid('0');
-    setInvCurrency('EGP');
     setInvStatus('sent');
     setInvNotes('');
     setInvSyncEntry(true);
@@ -977,15 +1179,18 @@ export function FinanceView({
   };
 
   const openEditInvoiceModal = (inv: FinanceInvoice) => {
+    const dir = getInvoiceDirection(inv);
     setEditingInvoice(inv);
-    setInvDirection(inv.direction === 'received' ? 'received' : 'issued');
+    setInvDirection(dir);
     setInvCompanyId(inv.companyId);
     setInvNumber(inv.invoiceNumber);
     setInvClientId(inv.clientId || '');
-    setInvPartyName(inv.clientName || '');
+    setInvVendorName(dir === 'incoming' ? inv.clientName : '');
+    setInvDescription(inv.description || '');
     setInvProjectId(inv.projectId || '');
     setInvIssueDate((inv.issueDate || formatLocalDate(new Date())).slice(0, 10));
     setInvDueDate((inv.dueDate || formatLocalDate(new Date())).slice(0, 10));
+    setInvPaidAt((inv.paidAt || formatLocalDate(new Date())).slice(0, 10));
     setInvItems(
       inv.items.length > 0
         ? inv.items.map(i => ({ ...i }))
@@ -993,7 +1198,6 @@ export function FinanceView({
     );
     setInvTaxPercent(String(inv.taxPercent ?? 0));
     setInvAmountPaid(String(inv.amountPaid ?? 0));
-    setInvCurrency(inv.currency || 'EGP');
     setInvStatus(inv.status);
     setInvNotes(inv.notes || '');
     setInvSyncEntry(true);
@@ -1003,14 +1207,30 @@ export function FinanceView({
   const handleSaveInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentUser) return;
-    const client = invClientId
-      ? clients.find(c => c.id === invClientId && c.companyId === invCompanyId)
-      : undefined;
-    const resolvedPartyName = (client?.name || invPartyName).trim();
-    if (!resolvedPartyName) {
-      showToast('يرجى إدخال اسم الشركة / الجهة المرتبطة بالفاتورة', 'error');
-      return;
+
+    let resolvedClientId: string | undefined;
+    let resolvedPartyName = '';
+
+    if (invDirection === 'outgoing') {
+      const client = clients.find(c => c.id === invClientId && c.companyId === invCompanyId);
+      if (!client) {
+        showToast('يرجى اختيار عميل صالح ينتمي إلى نفس الشركة للفاتورة الصادرة', 'error');
+        return;
+      }
+      resolvedClientId = client.id;
+      resolvedPartyName = client.name;
+    } else {
+      const matchedClient = invClientId
+        ? clients.find(c => c.id === invClientId && c.companyId === invCompanyId)
+        : undefined;
+      resolvedClientId = matchedClient?.id;
+      resolvedPartyName = (invVendorName || matchedClient?.name || '').trim();
+      if (!resolvedPartyName) {
+        showToast('يرجى إدخال اسم المورد أو الجهة للفاتورة الواردة', 'error');
+        return;
+      }
     }
+
     const cleanItems = invItems
       .map(i => ({
         description: i.description.trim(),
@@ -1024,49 +1244,43 @@ export function FinanceView({
       return;
     }
 
+    const { total: computedTotal } = computeInvoiceTotals(cleanItems, Number(invTaxPercent) || 0);
+    const effectivePaidAmount =
+      invStatus === 'paid' && (Number(invAmountPaid) || 0) <= 0
+        ? computedTotal
+        : Number(invAmountPaid) || 0;
+
     setIsSavingInvoice(true);
     try {
+      const payloadCommon = {
+        direction: invDirection,
+        invoiceNumber: invNumber.trim(),
+        clientId: resolvedClientId,
+        clientName: resolvedPartyName,
+        description: invDescription.trim() || cleanItems.map(i => i.description).join('، '),
+        projectId: invProjectId || undefined,
+        issueDate: invIssueDate,
+        dueDate: invDueDate,
+        paidAt: effectivePaidAmount > 0 ? invPaidAt || formatLocalDate(new Date()) : undefined,
+        items: cleanItems,
+        taxPercent: Number(invTaxPercent) || 0,
+        amountPaid: effectivePaidAmount,
+        currency: FINANCE_PRIMARY_CURRENCY,
+        status: invStatus,
+        notes: invNotes.trim() || undefined,
+      };
+
       if (editingInvoice) {
         await DataService.updateFinanceInvoice(
           editingInvoice.id,
-          {
-            companyId: editingInvoice.companyId,
-            direction: invDirection,
-            invoiceNumber: invNumber.trim(),
-            clientId: client?.id || '',
-            clientName: resolvedPartyName,
-            projectId: invProjectId || undefined,
-            issueDate: invIssueDate,
-            dueDate: invDueDate,
-            items: cleanItems,
-            taxPercent: Number(invTaxPercent) || 0,
-            amountPaid: Number(invAmountPaid) || 0,
-            currency: invCurrency,
-            status: invStatus,
-            notes: invNotes.trim() || undefined,
-          },
+          { companyId: editingInvoice.companyId, ...payloadCommon },
           currentUser,
           { syncFinanceEntry: invSyncEntry }
         );
         showToast('تم تحديث الفاتورة بنجاح', 'success');
       } else {
         await DataService.createFinanceInvoice(
-          {
-            companyId: invCompanyId,
-            direction: invDirection,
-            invoiceNumber: invNumber.trim(),
-            clientId: client?.id || '',
-            clientName: resolvedPartyName,
-            projectId: invProjectId || undefined,
-            issueDate: invIssueDate,
-            dueDate: invDueDate,
-            items: cleanItems,
-            taxPercent: Number(invTaxPercent) || 0,
-            amountPaid: Number(invAmountPaid) || 0,
-            currency: invCurrency,
-            status: invStatus,
-            notes: invNotes.trim() || undefined,
-          },
+          { companyId: invCompanyId, ...payloadCommon },
           currentUser,
           { syncFinanceEntry: invSyncEntry }
         );
@@ -1106,6 +1320,7 @@ export function FinanceView({
         {
           amountPaid: nextPaid,
           status: nextPaid >= total ? 'paid' : 'partial',
+          paidAt: formatLocalDate(new Date()),
         },
         currentUser,
         { syncFinanceEntry: paymentSyncEntry }
@@ -1117,6 +1332,29 @@ export function FinanceView({
       showToast(err instanceof Error ? err.message : 'تعذر تسجيل الدفعة', 'error');
     } finally {
       setIsRecordingPayment(false);
+    }
+  };
+
+  const handleQuickMarkInvoicePaid = async (inv: FinanceInvoice) => {
+    if (!currentUser) return;
+    setSettlingInvoiceId(inv.id);
+    try {
+      await DataService.updateFinanceInvoice(
+        inv.id,
+        {
+          amountPaid: Number(inv.total) || 0,
+          status: 'paid',
+          paidAt: formatLocalDate(new Date()),
+        },
+        currentUser,
+        { syncFinanceEntry: true }
+      );
+      showToast(`تم تحديد الفاتورة ${inv.invoiceNumber} كمسددة بالكامل`, 'success');
+      onRefresh();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'تعذر تحديث حالة الفاتورة', 'error');
+    } finally {
+      setSettlingInvoiceId(null);
     }
   };
 
@@ -1186,30 +1424,11 @@ export function FinanceView({
             الأموال والحسابات — {activeCompany.name}
           </h2>
           <p className="text-xs text-slate-500 mt-0.5">
-            مركز الإدارة المالية الحصري لمدير المجموعة الأعلى: الإيرادات والمصروفات، مسيّر الرواتب، وفواتير العملاء.
+            النظام المالي الموحد (جنيه مصري): الإيرادات اليومية والشهرية، المصاريف التشغيلية، المسحوبات الفعلية، الرواتب، والفواتير الصادرة والواردة.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <input
-            aria-label="تحديد الشهر المالي"
-            type="month"
-            value={selectedMonth}
-            onChange={e => e.target.value && setSelectedMonth(e.target.value)}
-            className="h-9 rounded-full bg-white border border-slate-200/90 px-3 text-xs font-semibold text-slate-700 outline-none focus:border-[#22C55E]"
-          />
-          {activeTab === 'overview' && (
-            <div className="relative">
-              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-4" />
-              <input
-                aria-label="البحث في الفواتير"
-                value={overviewSearch}
-                onChange={e => setOverviewSearch(e.target.value)}
-                placeholder="بحث في الفواتير"
-                className="h-9 w-full min-w-52 rounded-full bg-field-2 px-4 pr-4 pl-9 text-xs text-ink outline-none"
-              />
-            </div>
-          )}
           <Button
             id="btn-finance-export-excel"
             size="sm"
@@ -1231,24 +1450,46 @@ export function FinanceView({
           </Button>
           {activeTab === 'overview' && (
             <Button
-              id="btn-finance-add-revenue"
-              size="sm"
-              variant="primary"
-              leftIcon={<Plus className="w-4 h-4" />}
-              onClick={() => focusRevenue?.()}
-            >
-              تسجيل إيراد
-            </Button>
-          )}
-          {activeTab === 'entries' && (
-            <Button
               id="btn-finance-add-entry"
               size="sm"
               variant="primary"
               leftIcon={<Plus className="w-4 h-4" />}
-              onClick={openCreateEntryModal}
+              onClick={() => openCreateEntryModal('income')}
             >
               إضافة حركة مالية
+            </Button>
+          )}
+          {activeTab === 'revenues' && (
+            <Button
+              id="btn-finance-add-revenue"
+              size="sm"
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => openCreateEntryModal('income', revenueCompanyScope, revenueSelectedDay || undefined)}
+            >
+              تسجيل إيراد يومي
+            </Button>
+          )}
+          {activeTab === 'operating_expenses' && (
+            <Button
+              id="btn-finance-add-opex"
+              size="sm"
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => openCreateEntryModal('operating_expense', opExCompanyFilter)}
+            >
+              إضافة مصروف تشغيلي
+            </Button>
+          )}
+          {activeTab === 'withdrawals' && (
+            <Button
+              id="btn-finance-add-withdrawal"
+              size="sm"
+              variant="primary"
+              leftIcon={<Plus className="w-4 h-4" />}
+              onClick={() => openCreateEntryModal('withdrawal', wdCompanyFilter)}
+            >
+              تسجيل مسحوب جديد
             </Button>
           )}
           {activeTab === 'salaries' && (
@@ -1274,29 +1515,44 @@ export function FinanceView({
             </>
           )}
           {activeTab === 'invoices' && (
-            <Button
-              id="btn-finance-add-invoice"
-              size="sm"
-              variant="primary"
-              leftIcon={<Plus className="w-4 h-4" />}
-              onClick={() => openCreateInvoiceModal('issued')}
-            >
-              إنشاء فاتورة
-            </Button>
+            <>
+              <Button
+                id="btn-finance-add-incoming-invoice"
+                size="sm"
+                variant="outline"
+                leftIcon={<ArrowDownLeft className="w-4 h-4 text-orange-600" />}
+                onClick={() => openCreateInvoiceModal('incoming')}
+              >
+                فاتورة واردة
+              </Button>
+              <Button
+                id="btn-finance-add-invoice"
+                size="sm"
+                variant="primary"
+                leftIcon={<ArrowUpRight className="w-4 h-4" />}
+                onClick={() => openCreateInvoiceModal('outgoing')}
+              >
+                فاتورة صادرة
+              </Button>
+            </>
           )}
         </div>
       </div>
 
-      {/* Overview KPI Cards */}
+      {/* Overview KPI Cards (Exact 6-card Grid) */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-emerald-200 transition-colors"
+          onClick={() => setActiveTab('revenues')}
+        >
           <div>
-            <p className="text-xs font-semibold text-slate-500">الإيراد الشهري ({selectedMonth})</p>
+            <p className="text-xs font-semibold text-slate-500">الإيرادات المحصلة</p>
             <p className="text-lg font-extrabold text-emerald-700 mt-1.5 tabular-nums">
-              {formatEGP(unified.monthlyRevenue)}
+              {formatFinanceAmount(overview.totalIncome)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              إيراد اليوم: {formatEGP(unified.dailyRevenueToday)}
+              اليوم: {formatFinanceAmount(overview.todayIncome)} • الشهر:{' '}
+              {formatFinanceAmount(overview.currentMonthIncome)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
@@ -1304,18 +1560,21 @@ export function FinanceView({
           </div>
         </Card>
 
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-slate-300 transition-colors"
+          onClick={() => setActiveTab('overview')}
+        >
           <div>
-            <p className="text-xs font-semibold text-slate-500">الرصيد الفعلي الصافي</p>
+            <p className="text-xs font-semibold text-slate-500">صافي الرصيد الفعلي المتاح</p>
             <p
               className={`text-lg font-extrabold mt-1.5 tabular-nums ${
-                unified.realizedNetBalance < 0 ? 'text-rose-700' : 'text-slate-900'
+                overview.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
               }`}
             >
-              {formatEGP(unified.realizedNetBalance)}
+              {formatFinanceAmount(overview.netBalance)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              المتوقع بعد المستحقات: {formatEGP(unified.projectedNetBalance)}
+              بعد المنصرف فعلياً فقط • معلق (غير مخصوم): {formatFinanceAmount(overview.pendingAmount)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
@@ -1323,14 +1582,18 @@ export function FinanceView({
           </div>
         </Card>
 
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-orange-200 transition-colors"
+          onClick={() => setActiveTab('operating_expenses')}
+        >
           <div>
             <p className="text-xs font-semibold text-slate-500">المصاريف التشغيلية</p>
             <p className="text-lg font-extrabold text-orange-700 mt-1.5 tabular-nums">
-              {formatEGP(unified.totalOperatingExpenses)}
+              {formatFinanceAmount(overview.totalOperatingExpense)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              ثابتة: {formatEGP(unified.fixedOperating)} · مباشرة: {formatEGP(unified.variableExpenses + unified.manualPaidExpenses)}
+              صافي التشغيل: {formatFinanceAmount(overview.operatingNet)} • معلق:{' '}
+              {formatFinanceAmount(overview.pendingOperatingExpense)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-orange-50 text-orange-600 flex items-center justify-center shrink-0">
@@ -1338,14 +1601,18 @@ export function FinanceView({
           </div>
         </Card>
 
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-purple-200 transition-colors"
+          onClick={() => setActiveTab('withdrawals')}
+        >
           <div>
             <p className="text-xs font-semibold text-slate-500">المسحوبات</p>
             <p className="text-lg font-extrabold text-purple-700 mt-1.5 tabular-nums">
-              {formatEGP(unified.paidWithdrawals)}
+              {formatFinanceAmount(overview.totalWithdrawals)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              معلق (غير مخصوم): {formatEGP(unified.pendingWithdrawals)}
+              منصرفة فعلياً • قيد الانتظار (لا تُخصم):{' '}
+              {formatFinanceAmount(overview.pendingWithdrawals)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-purple-50 text-purple-600 flex items-center justify-center shrink-0">
@@ -1353,14 +1620,18 @@ export function FinanceView({
           </div>
         </Card>
 
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-blue-200 transition-colors"
+          onClick={() => setActiveTab('salaries')}
+        >
           <div>
             <p className="text-xs font-semibold text-slate-500">الرواتب الشهرية</p>
             <p className="text-lg font-extrabold text-slate-900 mt-1.5 tabular-nums">
-              {formatEGP(unified.totalSalaries)}
+              {formatFinanceAmount(overview.currentMonthPayrollTotal)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              تم الصرف: {formatEGP(unified.paidSalaries)} · معلق: {formatEGP(unified.pendingSalaries)}
+              مصروف: {formatFinanceAmount(overview.currentMonthPayrollPaid)} • متبقي:{' '}
+              {formatFinanceAmount(overview.currentMonthPayrollPending)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-blue-50 text-blue-600 flex items-center justify-center shrink-0">
@@ -1368,14 +1639,18 @@ export function FinanceView({
           </div>
         </Card>
 
-        <Card className="p-5 flex items-start justify-between gap-3">
+        <Card
+          className="p-5 flex items-start justify-between gap-3 cursor-pointer hover:border-amber-200 transition-colors"
+          onClick={() => setActiveTab('invoices')}
+        >
           <div>
-            <p className="text-xs font-semibold text-slate-500">مستحقات الفواتير</p>
+            <p className="text-xs font-semibold text-slate-500">الفواتير (الصادرة والواردة)</p>
             <p className="text-lg font-extrabold text-amber-700 mt-1.5 tabular-nums">
-              {formatEGP(unified.issuedUnpaid)}
+              {formatFinanceAmount(overview.unpaidInvoicesAmount)}
             </p>
             <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
-              واردة علينا: {formatEGP(unified.receivedUnpaid)} · متأخرة: {unified.overdueInvoicesCount}
+              صادرة غير مسددة: {formatFinanceAmount(overview.outgoingUnpaidAmount)} • واردة غير مسددة:{' '}
+              {formatFinanceAmount(overview.incomingUnpaidAmount)}
             </p>
           </div>
           <div className="w-10 h-10 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
@@ -1385,38 +1660,68 @@ export function FinanceView({
       </div>
 
       {/* Internal Section Tabs */}
-      <div className="flex flex-wrap items-center gap-2 bg-white p-1.5 rounded-2xl border border-slate-200/80 w-fit">
+      <div className="flex flex-wrap items-center gap-1.5 bg-white p-1.5 rounded-2xl border border-slate-200/80 w-full xl:w-fit">
         <button
           id="tab-finance-overview"
           type="button"
           onClick={() => setActiveTab('overview')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === 'overview'
               ? 'bg-[#18181B] text-white'
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
-          النظرة العامة
+          <Wallet className="w-3.5 h-3.5" />
+          <span>السجل الشامل ({scopedEntries.length})</span>
         </button>
+
         <button
-          id="tab-finance-entries"
+          id="tab-finance-revenues"
           type="button"
-          onClick={() => setActiveTab('entries')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
-            activeTab === 'entries'
+          onClick={() => setActiveTab('revenues')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+            activeTab === 'revenues'
               ? 'bg-[#18181B] text-white'
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
-          <Wallet className="w-3.5 h-3.5" />
-          <span>الحركات المالية ({scopedEntries.length})</span>
+          <TrendingUp className="w-3.5 h-3.5" />
+          <span>الإيرادات</span>
+        </button>
+
+        <button
+          id="tab-finance-opex"
+          type="button"
+          onClick={() => setActiveTab('operating_expenses')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+            activeTab === 'operating_expenses'
+              ? 'bg-[#18181B] text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <TrendingDown className="w-3.5 h-3.5" />
+          <span>المصاريف التشغيلية</span>
+        </button>
+
+        <button
+          id="tab-finance-withdrawals"
+          type="button"
+          onClick={() => setActiveTab('withdrawals')}
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+            activeTab === 'withdrawals'
+              ? 'bg-[#18181B] text-white'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <CreditCard className="w-3.5 h-3.5" />
+          <span>المسحوبات</span>
         </button>
 
         <button
           id="tab-finance-salaries"
           type="button"
           onClick={() => setActiveTab('salaries')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === 'salaries'
               ? 'bg-[#18181B] text-white'
               : 'text-slate-600 hover:bg-slate-100'
@@ -1430,7 +1735,7 @@ export function FinanceView({
           id="tab-finance-invoices"
           type="button"
           onClick={() => setActiveTab('invoices')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === 'invoices'
               ? 'bg-[#18181B] text-white'
               : 'text-slate-600 hover:bg-slate-100'
@@ -1444,43 +1749,22 @@ export function FinanceView({
           id="tab-finance-reports"
           type="button"
           onClick={() => setActiveTab('reports')}
-          className={`px-4 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
+          className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center gap-2 transition-colors cursor-pointer ${
             activeTab === 'reports'
               ? 'bg-[#18181B] text-white'
               : 'text-slate-600 hover:bg-slate-100'
           }`}
         >
           <BarChart3 className="w-3.5 h-3.5" />
-          <span>التقارير والسجل</span>
+          <span>التقارير وسجل العمليات</span>
         </button>
       </div>
 
+      {/* ================================================================== */}
+      {/* TAB 1: OVERVIEW / FULL LEDGER (السجل الشامل)                        */}
+      {/* ================================================================== */}
       {activeTab === 'overview' && (
-        <OverviewTab
-          selectedMonth={selectedMonth}
-          revenues={dailyRevenues}
-          operating={operatingExpenses}
-          expenses={directExpenses}
-          entries={scopedEntries}
-          invoices={scopedInvoices}
-          companies={companies}
-          summary={unified}
-          search={overviewSearch}
-          onFocusRevenue={setFocusRevenue}
-          onOpenInvoiceModal={(dir, inv) => {
-            if (inv) openEditInvoiceModal(inv);
-            else openCreateInvoiceModal(dir);
-          }}
-          onReviewEntry={setReviewEntry}
-        />
-      )}
-
-      {/* ================================================================== */}
-      {/* TAB 1: REVENUE & EXPENSES (الحركات المالية)                         */}
-      {/* ================================================================== */}
-      {activeTab === 'entries' && (
         <div className="space-y-4">
-          {/* Filters */}
           <Card className="p-4 space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="relative">
@@ -1489,7 +1773,7 @@ export function FinanceView({
                   type="text"
                   value={entrySearch}
                   onChange={e => setEntrySearch(e.target.value)}
-                  placeholder="بحث بالعنوان، التصنيف، العميل، المشروع..."
+                  placeholder="بحث بالعنوان، السبب، المسؤول، التصنيف..."
                   className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#22C55E] focus:outline-none focus:ring-2 focus:ring-[#22C55E]/20 transition-all"
                 />
               </div>
@@ -1527,14 +1811,23 @@ export function FinanceView({
                 className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
               >
                 <option value="all">جميع الحالات</option>
-                <option value="paid">مدفوع</option>
-                <option value="pending">قيد الانتظار</option>
+                <option value="paid">مدفوع / منصرف فعلياً</option>
+                <option value="pending">قيد الانتظار (غير مخصوم)</option>
                 <option value="overdue">متأخر</option>
                 <option value="cancelled">ملغي</option>
               </select>
             </div>
 
             <div className="flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex items-center gap-2">
+                <label className="text-[11px] font-semibold text-slate-500">اليوم:</label>
+                <input
+                  type="date"
+                  value={entryDayFilter}
+                  onChange={e => setEntryDayFilter(e.target.value)}
+                  className="px-3 py-1.5 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+                />
+              </div>
               <div className="flex items-center gap-2">
                 <label className="text-[11px] font-semibold text-slate-500">الشهر:</label>
                 <input
@@ -1564,6 +1857,7 @@ export function FinanceView({
               </div>
               {(entrySearch ||
                 entryCompanyFilter !== 'all' ||
+                entryDayFilter ||
                 entryMonthFilter ||
                 entryStartDate ||
                 entryEndDate ||
@@ -1576,6 +1870,7 @@ export function FinanceView({
                   onClick={() => {
                     setEntrySearch('');
                     setEntryCompanyFilter('all');
+                    setEntryDayFilter('');
                     setEntryMonthFilter('');
                     setEntryStartDate('');
                     setEntryEndDate('');
@@ -1592,13 +1887,13 @@ export function FinanceView({
           {/* Filtered Summary Strip */}
           <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3">
             <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">الإيرادات</p>
+              <p className="text-[11px] font-semibold text-slate-500">الإيرادات المحصلة</p>
               <p className="text-sm font-extrabold text-emerald-700 mt-1 tabular-nums">
                 {formatFinanceAmount(filteredEntriesSummary.totalIncome)}
               </p>
             </Card>
             <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">المصروفات</p>
+              <p className="text-[11px] font-semibold text-slate-500">المصروفات المنفذة</p>
               <p className="text-sm font-extrabold text-rose-700 mt-1 tabular-nums">
                 {formatFinanceAmount(filteredEntriesSummary.totalGeneralExpense)}
               </p>
@@ -1610,13 +1905,13 @@ export function FinanceView({
               </p>
             </Card>
             <Card className="p-3.5">
-              <p className="text-[11px] font-semibold text-slate-500">المسحوبات</p>
+              <p className="text-[11px] font-semibold text-slate-500">المسحوبات المنصرفة</p>
               <p className="text-sm font-extrabold text-purple-700 mt-1 tabular-nums">
                 {formatFinanceAmount(filteredEntriesSummary.totalWithdrawals)}
               </p>
             </Card>
             <Card className="p-3.5 col-span-2 md:col-span-1">
-              <p className="text-[11px] font-semibold text-slate-500">الصافي للفترة</p>
+              <p className="text-[11px] font-semibold text-slate-500">الصافي الفعلي للفترة</p>
               <p
                 className={`text-sm font-extrabold mt-1 tabular-nums ${
                   filteredEntriesSummary.netBalance >= 0 ? 'text-slate-900' : 'text-rose-700'
@@ -1624,6 +1919,11 @@ export function FinanceView({
               >
                 {formatFinanceAmount(filteredEntriesSummary.netBalance)}
               </p>
+              {filteredEntriesSummary.pendingAmount > 0 && (
+                <p className="text-[10px] text-amber-700 mt-0.5 tabular-nums">
+                  معلق غير مخصوم: {formatFinanceAmount(filteredEntriesSummary.pendingAmount)}
+                </p>
+              )}
             </Card>
           </div>
 
@@ -1633,14 +1933,18 @@ export function FinanceView({
               title="لا توجد حركات مالية مطابقة"
               description="سجل الإيرادات والمصروفات أو عدّل الفلاتر لعرض الحركات المسجلة."
               action={
-                <Button size="sm" variant="primary" leftIcon={<Plus className="w-4 h-4" />} onClick={openCreateEntryModal}>
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => openCreateEntryModal('income')}
+                >
                   إضافة حركة مالية
                 </Button>
               }
             />
           ) : (
             <>
-              {/* Desktop Table */}
               <Card className="hidden md:block overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs text-right">
@@ -1649,11 +1953,10 @@ export function FinanceView({
                         <th className="py-3 px-4 font-bold">التاريخ</th>
                         <th className="py-3 px-4 font-bold">الشركة</th>
                         <th className="py-3 px-4 font-bold">النوع</th>
-                        <th className="py-3 px-4 font-bold">التصنيف</th>
-                        <th className="py-3 px-4 font-bold">العنوان</th>
-                        <th className="py-3 px-4 font-bold">العميل / المشروع</th>
+                        <th className="py-3 px-4 font-bold">العنوان / التفاصيل</th>
                         <th className="py-3 px-4 font-bold">المبلغ</th>
                         <th className="py-3 px-4 font-bold">الحالة</th>
+                        <th className="py-3 px-4 font-bold">المراجعة</th>
                         <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
                       </tr>
                     </thead>
@@ -1664,8 +1967,13 @@ export function FinanceView({
                         const project = entry.projectId ? projectMap[entry.projectId] : undefined;
                         return (
                           <tr key={entry.id} className="hover:bg-slate-50/70 transition-colors">
-                            <td className="py-3 px-4 tabular-nums text-slate-600">
+                            <td className="py-3 px-4 tabular-nums text-slate-600 whitespace-nowrap">
                               {(entry.date || '').slice(0, 10)}
+                              {entry.type === 'withdrawal' && entry.disbursedAt && (
+                                <div className="text-[10px] text-emerald-700">
+                                  صُرف: {entry.disbursedAt.slice(0, 10)}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 font-semibold text-slate-800">
                               {comp?.name || entry.companyId}
@@ -1678,32 +1986,36 @@ export function FinanceView({
                               >
                                 {getEntryTypeLabel(entry.type)}
                               </span>
+                              <div className="text-[10px] text-slate-400 mt-0.5">{entry.category}</div>
                             </td>
-                            <td className="py-3 px-4 text-slate-700">{entry.category}</td>
                             <td className="py-3 px-4">
                               <div className="font-bold text-slate-900">{entry.title}</div>
+                              {entry.type === 'withdrawal' &&
+                                (entry.reason || entry.responsiblePerson) && (
+                                  <div className="text-[11px] text-purple-700">
+                                    {entry.reason ? `السبب: ${entry.reason}` : ''}{' '}
+                                    {entry.responsiblePerson
+                                      ? `• المسؤول: ${entry.responsiblePerson}`
+                                      : ''}
+                                  </div>
+                                )}
+                              {(client || project) && (
+                                <div className="text-[11px] text-slate-400">
+                                  {client?.name}
+                                  {client && project ? ' • ' : ''}
+                                  {project?.name}
+                                </div>
+                              )}
                               {entry.sourceType && (
                                 <span className="text-[10px] text-slate-400">
                                   {entry.sourceType === 'salary'
                                     ? 'مربوط بسجل رواتب'
-                                    : 'مربوط بفاتورة عميل'}
+                                    : 'مربوط بفاتورة'}
                                 </span>
                               )}
                             </td>
-                            <td className="py-3 px-4 text-slate-600">
-                              {client || project ? (
-                                <div className="space-y-0.5">
-                                  {client && <div className="font-medium">{client.name}</div>}
-                                  {project && (
-                                    <div className="text-[11px] text-slate-400">{project.name}</div>
-                                  )}
-                                </div>
-                              ) : (
-                                <span className="text-slate-400">—</span>
-                              )}
-                            </td>
                             <td
-                              className={`py-3 px-4 font-extrabold tabular-nums ${getEntryAmountTextClass(
+                              className={`py-3 px-4 font-extrabold tabular-nums whitespace-nowrap ${getEntryAmountTextClass(
                                 entry.type
                               )}`}
                             >
@@ -1721,11 +2033,42 @@ export function FinanceView({
                                     : 'bg-amber-50 text-amber-700'
                                 }`}
                               >
-                                {getEntryStatusLabel(entry.status)}
+                                {getEntryStatusLabel(entry.status, entry.type)}
                               </span>
                             </td>
                             <td className="py-3 px-4">
-                              <div className="flex items-center justify-center gap-1.5">
+                              {entry.reviewedAt ? (
+                                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                                  <ShieldCheck className="w-3 h-3" />
+                                  تمت المراجعة
+                                </span>
+                              ) : (
+                                <span className="inline-flex px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[10px] font-semibold">
+                                  بانتظار التدقيق
+                                </span>
+                              )}
+                            </td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center justify-center gap-1">
+                                {entry.type === 'withdrawal' && entry.status === 'pending' && (
+                                  <button
+                                    type="button"
+                                    disabled={disbursingWithdrawalId === entry.id}
+                                    onClick={() => handleExecuteWithdrawal(entry)}
+                                    className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                  >
+                                    <CheckCircle2 className="w-3 h-3" />
+                                    <span>صرف فعلي</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  title="مراجعة التفاصيل"
+                                  onClick={() => setReviewingEntry(entry)}
+                                  className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                </button>
                                 <button
                                   type="button"
                                   title="تعديل"
@@ -1752,7 +2095,6 @@ export function FinanceView({
                 </div>
               </Card>
 
-              {/* Mobile Cards */}
               <div className="grid grid-cols-1 gap-3 md:hidden">
                 {filteredEntries.map(entry => (
                   <Card key={entry.id} className="p-4 space-y-2.5">
@@ -1763,6 +2105,12 @@ export function FinanceView({
                           {companyMap[entry.companyId]?.name || entry.companyId} • {entry.category} •{' '}
                           {(entry.date || '').slice(0, 10)}
                         </p>
+                        {entry.type === 'withdrawal' && entry.responsiblePerson && (
+                          <p className="text-[11px] text-purple-700 mt-0.5">
+                            المسؤول: {entry.responsiblePerson}
+                            {entry.reason ? ` (${entry.reason})` : ''}
+                          </p>
+                        )}
                       </div>
                       <span
                         className={`text-xs font-extrabold tabular-nums ${getEntryAmountTextClass(
@@ -1772,11 +2120,24 @@ export function FinanceView({
                         {formatFinanceAmount(entry.amount, entry.currency)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between pt-2 border-t border-slate-100">
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
                       <span className="text-[11px] font-semibold text-slate-600">
-                        {getEntryTypeLabel(entry.type)} — {getEntryStatusLabel(entry.status)}
+                        {getEntryTypeLabel(entry.type)} — {getEntryStatusLabel(entry.status, entry.type)}
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
+                        {entry.type === 'withdrawal' && entry.status === 'pending' && (
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isLoading={disbursingWithdrawalId === entry.id}
+                            onClick={() => handleExecuteWithdrawal(entry)}
+                          >
+                            صرف فعلي
+                          </Button>
+                        )}
+                        <Button size="sm" variant="outline" onClick={() => setReviewingEntry(entry)}>
+                          مراجعة
+                        </Button>
                         <Button size="sm" variant="ghost" onClick={() => openEditEntryModal(entry)}>
                           تعديل
                         </Button>
@@ -1798,10 +2159,731 @@ export function FinanceView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 2: EMPLOYEE SALARIES / PAYROLL (الرواتب)                       */}
+      {/* TAB 2: REVENUES (DAILY -> MONTHLY ROLLUP + SALARY LINKAGE)         */}
+      {/* ================================================================== */}
+      {activeTab === 'revenues' && (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2">
+                <label className="text-xs font-bold text-slate-600">الشهر:</label>
+                <input
+                  type="month"
+                  value={revenueMonth}
+                  onChange={e => {
+                    setRevenueMonth(e.target.value);
+                    setRevenueSelectedDay('');
+                  }}
+                  className="px-3.5 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+                />
+              </div>
+
+              {isGroupView && (
+                <select
+                  value={revenueCompanyFilter}
+                  onChange={e => setRevenueCompanyFilter(e.target.value)}
+                  className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+                >
+                  <option value="all">جميع الشركات التابعة</option>
+                  {subsidiaryOptions.map(opt => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {revenueSelectedDay && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  leftIcon={<RotateCcw className="w-3.5 h-3.5" />}
+                  onClick={() => setRevenueSelectedDay('')}
+                >
+                  عرض الشهر بالكامل ({revenueSelectedDay})
+                </Button>
+              )}
+            </div>
+
+            <span className="text-[11px] text-slate-500 font-semibold">
+              الإيراد الشهري يُحسب تلقائياً من مجموع الإيرادات اليومية ويرتبط مباشرة برواتب الشهر
+            </span>
+          </Card>
+
+          {/* Daily -> Monthly -> Payroll Interconnected Summary */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                الإيراد اليومي ({revenueSelectedDay || todayStr})
+              </p>
+              <p className="text-lg font-extrabold text-emerald-700 mt-1 tabular-nums">
+                {formatFinanceAmount(selectedDayIncome)}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5">يُضاف تلقائياً لإجمالي الشهر</p>
+            </Card>
+
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                الإيراد الشهري التلقائي ({revenueMonth})
+              </p>
+              <p className="text-lg font-extrabold text-emerald-700 mt-1 tabular-nums">
+                {formatFinanceAmount(monthlyRevenueReport.monthlyIncome)}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                مجموع {monthlyRevenueReport.daysWithActivity} يوم نشاط
+              </p>
+            </Card>
+
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                الرواتب الشهرية المرتبطة ({revenueMonth})
+              </p>
+              <p className="text-lg font-extrabold text-slate-900 mt-1 tabular-nums">
+                {formatFinanceAmount(monthlyRevenueReport.monthlySalariesTotal)}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                مصروف: {formatFinanceAmount(monthlyRevenueReport.monthlySalariesPaid)} • متبقي:{' '}
+                {formatFinanceAmount(monthlyRevenueReport.monthlySalariesPending)}
+              </p>
+            </Card>
+
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                صافي الشهر الفعلي (بعد الرواتب والتشغيل)
+              </p>
+              <p
+                className={`text-lg font-extrabold mt-1 tabular-nums ${
+                  monthlyRevenueReport.monthlyActualNetBalance >= 0
+                    ? 'text-emerald-700'
+                    : 'text-rose-700'
+                }`}
+              >
+                {formatFinanceAmount(monthlyRevenueReport.monthlyActualNetBalance)}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-0.5 tabular-nums">
+                بعد المسحوبات المنصرفة ({formatFinanceAmount(monthlyRevenueReport.monthlyWithdrawalsPaid)})
+              </p>
+            </Card>
+          </div>
+
+          {/* Daily Rollup Table */}
+          <Card className="p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Calendar className="w-4 h-4 text-emerald-600" />
+                <h3 className="text-sm font-bold text-slate-900">
+                  التجميع اليومي لإيرادات شهر {revenueMonth}
+                </h3>
+              </div>
+              <span className="text-[11px] font-bold text-emerald-700 tabular-nums">
+                مجموع الشهر: {formatFinanceAmount(monthlyRevenueReport.monthlyIncome)}
+              </span>
+            </div>
+
+            {revenueDailyRows.length === 0 ? (
+              <p className="text-xs text-slate-500 py-2">لا توجد تدفقات يومية مسجلة في هذا الشهر.</p>
+            ) : (
+              <div className="overflow-x-auto rounded-xl border border-slate-200/80">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-2.5 px-3 font-bold">اليوم</th>
+                      <th className="py-2.5 px-3 font-bold">الإيراد اليومي</th>
+                      <th className="py-2.5 px-3 font-bold">التشغيل والمصروفات</th>
+                      <th className="py-2.5 px-3 font-bold">الرواتب المصروفة</th>
+                      <th className="py-2.5 px-3 font-bold">مسحوبات منصرفة</th>
+                      <th className="py-2.5 px-3 font-bold">صافي اليوم</th>
+                      <th className="py-2.5 px-3 font-bold text-center">تصفية</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {revenueDailyRows.map(day => (
+                      <tr
+                        key={day.date}
+                        className={`transition-colors ${
+                          revenueSelectedDay === day.date ? 'bg-emerald-50/70' : 'hover:bg-slate-50/70'
+                        }`}
+                      >
+                        <td className="py-2.5 px-3 font-bold tabular-nums text-slate-800">{day.date}</td>
+                        <td className="py-2.5 px-3 font-extrabold tabular-nums text-emerald-700">
+                          {formatFinanceAmount(day.income)}
+                        </td>
+                        <td className="py-2.5 px-3 tabular-nums text-orange-700">
+                          {formatFinanceAmount(day.operatingExpense + day.generalExpense)}
+                        </td>
+                        <td className="py-2.5 px-3 tabular-nums text-slate-700">
+                          {formatFinanceAmount(day.salariesPaid)}
+                        </td>
+                        <td className="py-2.5 px-3 tabular-nums text-purple-700">
+                          {formatFinanceAmount(day.withdrawalsPaid)}
+                        </td>
+                        <td
+                          className={`py-2.5 px-3 font-extrabold tabular-nums ${
+                            day.net >= 0 ? 'text-slate-900' : 'text-rose-700'
+                          }`}
+                        >
+                          {formatFinanceAmount(day.net)}
+                        </td>
+                        <td className="py-2.5 px-3 text-center">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setRevenueSelectedDay(prev => (prev === day.date ? '' : day.date))
+                            }
+                            className="px-2.5 py-1 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold cursor-pointer"
+                          >
+                            {revenueSelectedDay === day.date ? 'إظهار الكل' : 'عرض اليوم'}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </Card>
+
+          {/* Individual Revenue Entries */}
+          {revenueEntriesList.length === 0 ? (
+            <EmptyState
+              icon={<TrendingUp className="w-6 h-6" />}
+              title="لا توجد إيرادات مسجلة في هذا النطاق"
+              description="سجل الإيراد اليومي ليتم احتسابه تلقائياً في الإيراد الشهري وربطه بميزانية الرواتب."
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => openCreateEntryModal('income', revenueCompanyScope, revenueSelectedDay || undefined)}
+                >
+                  تسجيل إيراد يومي
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4 font-bold">التاريخ</th>
+                      <th className="py-3 px-4 font-bold">الشركة</th>
+                      <th className="py-3 px-4 font-bold">التصنيف</th>
+                      <th className="py-3 px-4 font-bold">البيان</th>
+                      <th className="py-3 px-4 font-bold">المبلغ</th>
+                      <th className="py-3 px-4 font-bold">الحالة</th>
+                      <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {revenueEntriesList.map(entry => (
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 tabular-nums text-slate-600">
+                          {(entry.date || '').slice(0, 10)}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">
+                          {companyMap[entry.companyId]?.name || entry.companyId}
+                        </td>
+                        <td className="py-3 px-4 text-slate-600">{entry.category}</td>
+                        <td className="py-3 px-4 font-bold text-slate-900">{entry.title}</td>
+                        <td className="py-3 px-4 font-extrabold text-emerald-700 tabular-nums">
+                          {formatFinanceAmount(entry.amount, entry.currency)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              entry.status === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {getEntryStatusLabel(entry.status, entry.type)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              title="مراجعة التفاصيل"
+                              onClick={() => setReviewingEntry(entry)}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="تعديل"
+                              onClick={() => openEditEntryModal(entry)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف"
+                              onClick={() => setDeleteTarget({ kind: 'entry', item: entry })}
+                              className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* TAB 3: OPERATING EXPENSES (المصاريف التشغيلية)                      */}
+      {/* ================================================================== */}
+      {activeTab === 'operating_expenses' && (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-wrap items-center gap-3">
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                value={opExSearch}
+                onChange={e => setOpExSearch(e.target.value)}
+                placeholder="بحث في المصاريف التشغيلية..."
+                className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+              />
+            </div>
+
+            {isGroupView && (
+              <select
+                value={opExCompanyFilter}
+                onChange={e => setOpExCompanyFilter(e.target.value)}
+                className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+              >
+                <option value="all">جميع الشركات التابعة</option>
+                {subsidiaryOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              value={opExCategoryFilter}
+              onChange={e => setOpExCategoryFilter(e.target.value)}
+              className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+            >
+              <option value="all">كل التصنيفات التشغيلية</option>
+              {FINANCE_OPERATING_CATEGORIES.map(cat => (
+                <option key={cat} value={cat}>
+                  {cat}
+                </option>
+              ))}
+            </select>
+
+            <input
+              type="month"
+              value={opExMonthFilter}
+              onChange={e => setOpExMonthFilter(e.target.value)}
+              className="px-3.5 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+            />
+
+            <select
+              value={opExStatusFilter}
+              onChange={e => setOpExStatusFilter(e.target.value as 'all' | FinanceEntryStatus)}
+              className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+            >
+              <option value="all">كل الحالات</option>
+              <option value="paid">مدفوع / مخصوم من الإيراد</option>
+              <option value="pending">قيد الانتظار (مستحق)</option>
+              <option value="overdue">متأخر</option>
+            </select>
+          </Card>
+
+          {/* Operating Expense Summary & Classification */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">
+                المصاريف التشغيلية المنفذة (المخصومة)
+              </p>
+              <p className="text-base font-extrabold text-orange-700 mt-1 tabular-nums">
+                {formatFinanceAmount(opExSummary.totalOperatingExpense)}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">مصاريف تشغيلية قيد الانتظار</p>
+              <p className="text-base font-extrabold text-amber-700 mt-1 tabular-nums">
+                {formatFinanceAmount(opExSummary.pendingOperatingExpense)}
+              </p>
+            </Card>
+            <Card className="p-4">
+              <p className="text-[11px] font-semibold text-slate-500">أعلى التصنيفات التشغيلية</p>
+              <p className="text-xs font-bold text-slate-800 mt-1.5 truncate">
+                {opExCategoryTotals.length > 0
+                  ? opExCategoryTotals
+                      .slice(0, 2)
+                      .map(([cat, amt]) => `${cat}: ${formatFinanceAmount(amt)}`)
+                      .join(' • ')
+                  : 'لا توجد مصاريف منفذة بعد'}
+              </p>
+            </Card>
+          </div>
+
+          {filteredOpEx.length === 0 ? (
+            <EmptyState
+              icon={<TrendingDown className="w-6 h-6" />}
+              title="لا توجد مصاريف تشغيلية مطابقة"
+              description="سجل وصنّف المصاريف التشغيلية ليتم خصمها تلقائياً من الإيرادات ومراجعتها."
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => openCreateEntryModal('operating_expense', opExCompanyFilter)}
+                >
+                  إضافة مصروف تشغيلي
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4 font-bold">التاريخ</th>
+                      <th className="py-3 px-4 font-bold">الشركة</th>
+                      <th className="py-3 px-4 font-bold">التصنيف</th>
+                      <th className="py-3 px-4 font-bold">البيان</th>
+                      <th className="py-3 px-4 font-bold">المبلغ</th>
+                      <th className="py-3 px-4 font-bold">الحالة</th>
+                      <th className="py-3 px-4 font-bold">التدقيق</th>
+                      <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredOpEx.map(entry => (
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 tabular-nums text-slate-600">
+                          {(entry.date || '').slice(0, 10)}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">
+                          {companyMap[entry.companyId]?.name || entry.companyId}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span className="inline-flex px-2.5 py-0.5 rounded-full bg-orange-50 text-orange-700 text-[11px] font-bold">
+                            {entry.category}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-900">{entry.title}</td>
+                        <td className="py-3 px-4 font-extrabold text-orange-700 tabular-nums">
+                          {formatFinanceAmount(entry.amount, entry.currency)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              entry.status === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {getEntryStatusLabel(entry.status, entry.type)}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          {entry.reviewedAt ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10px] font-bold">
+                              <ShieldCheck className="w-3 h-3" />
+                              تمت المراجعة
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setReviewingEntry(entry)}
+                              className="px-2.5 py-0.5 rounded-full bg-[#E8F8EE] hover:bg-[#DCFCE7] text-[#15803D] text-[10px] font-bold cursor-pointer"
+                            >
+                              مراجعة وتدقيق
+                            </button>
+                          )}
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center justify-center gap-1">
+                            <button
+                              type="button"
+                              title="مراجعة التفاصيل"
+                              onClick={() => setReviewingEntry(entry)}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="تعديل"
+                              onClick={() => openEditEntryModal(entry)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف"
+                              onClick={() => setDeleteTarget({ kind: 'entry', item: entry })}
+                              className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* TAB 4: WITHDRAWALS (المسحوبات — تُخصم عند الصرف الفعلي فقط)         */}
+      {/* ================================================================== */}
+      {activeTab === 'withdrawals' && (
+        <div className="space-y-4">
+          <Card className="p-4 flex flex-wrap items-center gap-3">
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
+              <input
+                type="text"
+                value={wdSearch}
+                onChange={e => setWdSearch(e.target.value)}
+                placeholder="بحث بالسبب أو المسؤول أو العنوان..."
+                className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+              />
+            </div>
+
+            {isGroupView && (
+              <select
+                value={wdCompanyFilter}
+                onChange={e => setWdCompanyFilter(e.target.value)}
+                className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+              >
+                <option value="all">جميع الشركات التابعة</option>
+                {subsidiaryOptions.map(opt => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <input
+              type="month"
+              value={wdMonthFilter}
+              onChange={e => setWdMonthFilter(e.target.value)}
+              className="px-3.5 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 focus:bg-white focus:border-[#22C55E] focus:outline-none"
+            />
+
+            <select
+              value={wdStatusFilter}
+              onChange={e => setWdStatusFilter(e.target.value as 'all' | FinanceEntryStatus)}
+              className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
+            >
+              <option value="all">كل الحالات</option>
+              <option value="paid">منصرف فعلياً (مخصوم من الرصيد)</option>
+              <option value="pending">قيد الانتظار (لم يُصرف بعد)</option>
+              <option value="cancelled">ملغي</option>
+            </select>
+          </Card>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <Card className="p-4 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500">
+                  المسحوبات المنصرفة فعلياً (مخصومة من الرصيد)
+                </p>
+                <p className="text-lg font-extrabold text-purple-700 mt-1 tabular-nums">
+                  {formatFinanceAmount(withdrawalsSummary.totalWithdrawals)}
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-purple-50 text-purple-700 text-[11px] font-bold">
+                مخصوم فعلياً
+              </span>
+            </Card>
+            <Card className="p-4 flex items-center justify-between">
+              <div>
+                <p className="text-[11px] font-semibold text-slate-500">
+                  مسحوبات قيد الانتظار (لا تُخصم إلا عند الصرف الفعلي)
+                </p>
+                <p className="text-lg font-extrabold text-amber-700 mt-1 tabular-nums">
+                  {formatFinanceAmount(withdrawalsSummary.pendingWithdrawals)}
+                </p>
+              </div>
+              <span className="px-3 py-1 rounded-full bg-amber-50 text-amber-700 text-[11px] font-bold">
+                غير مخصوم بعد
+              </span>
+            </Card>
+          </div>
+
+          {filteredWithdrawals.length === 0 ? (
+            <EmptyState
+              icon={<CreditCard className="w-6 h-6" />}
+              title="لا توجد مسحوبات مسجلة"
+              description="سجل المسحوبات مع القيمة والتاريخ والسبب والمسؤول عنه، ولن تُخصم من الرصيد إلا عند الصرف الفعلي."
+              action={
+                <Button
+                  size="sm"
+                  variant="primary"
+                  leftIcon={<Plus className="w-4 h-4" />}
+                  onClick={() => openCreateEntryModal('withdrawal', wdCompanyFilter)}
+                >
+                  تسجيل مسحوب جديد
+                </Button>
+              }
+            />
+          ) : (
+            <Card className="overflow-hidden">
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs text-right">
+                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
+                    <tr>
+                      <th className="py-3 px-4 font-bold">تاريخ التسجيل</th>
+                      <th className="py-3 px-4 font-bold">الشركة</th>
+                      <th className="py-3 px-4 font-bold">البيان</th>
+                      <th className="py-3 px-4 font-bold">السبب</th>
+                      <th className="py-3 px-4 font-bold">المسؤول عنه</th>
+                      <th className="py-3 px-4 font-bold">قيمة المسحوب</th>
+                      <th className="py-3 px-4 font-bold">حالة الصرف</th>
+                      <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredWithdrawals.map(entry => (
+                      <tr key={entry.id} className="hover:bg-slate-50/70">
+                        <td className="py-3 px-4 tabular-nums text-slate-600">
+                          <div>{(entry.date || '').slice(0, 10)}</div>
+                          {entry.disbursedAt && (
+                            <div className="text-[10px] text-emerald-700">
+                              صُرف: {entry.disbursedAt.slice(0, 10)}
+                            </div>
+                          )}
+                        </td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">
+                          {companyMap[entry.companyId]?.name || entry.companyId}
+                        </td>
+                        <td className="py-3 px-4 font-bold text-slate-900">{entry.title}</td>
+                        <td className="py-3 px-4 text-slate-700">{entry.reason || entry.category || '—'}</td>
+                        <td className="py-3 px-4 font-semibold text-slate-800">
+                          {entry.responsiblePerson || '—'}
+                        </td>
+                        <td className="py-3 px-4 font-extrabold text-purple-700 tabular-nums">
+                          {formatFinanceAmount(entry.amount, entry.currency)}
+                        </td>
+                        <td className="py-3 px-4">
+                          <span
+                            className={`inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold ${
+                              entry.status === 'paid'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : entry.status === 'cancelled'
+                                ? 'bg-slate-100 text-slate-500'
+                                : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {getEntryStatusLabel(entry.status, 'withdrawal')}
+                          </span>
+                        </td>
+                        <td className="py-3 px-4">
+                          <div className="flex items-center justify-center gap-1.5">
+                            {entry.status === 'pending' && (
+                              <button
+                                type="button"
+                                disabled={disbursingWithdrawalId === entry.id}
+                                onClick={() => handleExecuteWithdrawal(entry)}
+                                className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>تنفيذ الصرف الفعلي</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              title="مراجعة التفاصيل"
+                              onClick={() => setReviewingEntry(entry)}
+                              className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="تعديل"
+                              onClick={() => openEditEntryModal(entry)}
+                              className="p-1.5 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer"
+                            >
+                              <Edit2 className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              title="حذف"
+                              onClick={() => setDeleteTarget({ kind: 'entry', item: entry })}
+                              className="p-1.5 rounded-lg text-rose-500 hover:text-rose-700 hover:bg-rose-50 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* TAB 5: EMPLOYEE SALARIES / PAYROLL (الرواتب)                       */}
       {/* ================================================================== */}
       {activeTab === 'salaries' && (
         <div className="space-y-4">
+          {/* Monthly Revenue vs Payroll Linkage Card */}
+          <Card className="p-4 grid grid-cols-1 sm:grid-cols-4 gap-3 bg-emerald-50/40 border-emerald-200/70">
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">
+                الإيراد الشهري ({salaryMonthFilter || getCurrentMonthYM()})
+              </p>
+              <p className="text-sm font-extrabold text-emerald-700 mt-0.5 tabular-nums">
+                {formatFinanceAmount(salaryMonthReportLink.monthlyIncome)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">إجمالي الرواتب للشهر</p>
+              <p className="text-sm font-extrabold text-slate-900 mt-0.5 tabular-nums">
+                {formatFinanceAmount(salaryMonthReportLink.monthlySalariesTotal)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">رواتب مصروفة / متبقية</p>
+              <p className="text-xs font-bold text-slate-700 mt-1 tabular-nums">
+                {formatFinanceAmount(salaryMonthReportLink.monthlySalariesPaid)} /{' '}
+                {formatFinanceAmount(salaryMonthReportLink.monthlySalariesPending)}
+              </p>
+            </div>
+            <div>
+              <p className="text-[11px] font-semibold text-slate-500">الصافي المتاح بعد خصم الرواتب</p>
+              <p
+                className={`text-sm font-extrabold mt-0.5 tabular-nums ${
+                  salaryMonthReportLink.monthlyNetAfterPendingSalaries >= 0
+                    ? 'text-emerald-700'
+                    : 'text-rose-700'
+                }`}
+              >
+                {formatFinanceAmount(salaryMonthReportLink.monthlyNetAfterPendingSalaries)}
+              </p>
+            </div>
+          </Card>
+
           <Card className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-3">
               <div className="relative w-full sm:w-64">
@@ -1862,7 +2944,7 @@ export function FinanceView({
             </Button>
           </Card>
 
-          {/* Fixed Base Salaries Directory (SUPER_ADMIN only) */}
+          {/* Fixed Base Salaries Directory */}
           <Card className="p-4 space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
               <div>
@@ -2107,19 +3189,83 @@ export function FinanceView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 3: CLIENT INVOICES (الفواتير)                                   */}
+      {/* TAB 6: INVOICES (OUTGOING CLIENT + INCOMING VENDOR)                */}
       {/* ================================================================== */}
       {activeTab === 'invoices' && (
         <div className="space-y-4">
-          <Card className="p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-3 w-full">
-              <div className="relative w-full sm:w-72">
+          {/* Separated Collected/Paid vs Due Summary */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+            <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">فواتير صادرة — محصّل</p>
+              <p className="text-sm font-extrabold text-emerald-700 mt-1 tabular-nums">
+                {formatFinanceAmount(overview.outgoingCollectedAmount)}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">فواتير صادرة — غير مسددة (مستحقة لنا)</p>
+              <p className="text-sm font-extrabold text-amber-700 mt-1 tabular-nums">
+                {formatFinanceAmount(overview.outgoingUnpaidAmount)}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">فواتير واردة — مسددة</p>
+              <p className="text-sm font-extrabold text-slate-900 mt-1 tabular-nums">
+                {formatFinanceAmount(overview.incomingPaidAmount)}
+              </p>
+            </Card>
+            <Card className="p-3.5">
+              <p className="text-[11px] font-semibold text-slate-500">فواتير واردة — غير مسددة (علينا)</p>
+              <p className="text-sm font-extrabold text-rose-700 mt-1 tabular-nums">
+                {formatFinanceAmount(overview.incomingUnpaidAmount)}
+              </p>
+            </Card>
+          </div>
+
+          <Card className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 w-full">
+              <div className="flex items-center gap-1 bg-[#F1F3F5] p-1 rounded-full">
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDirectionFilter('all')}
+                  className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer ${
+                    invoiceDirectionFilter === 'all'
+                      ? 'bg-[#18181B] text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  الكل
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDirectionFilter('outgoing')}
+                  className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer ${
+                    invoiceDirectionFilter === 'outgoing'
+                      ? 'bg-[#18181B] text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  فواتير صادرة ({overview.outgoingInvoicesCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInvoiceDirectionFilter('incoming')}
+                  className={`px-3 py-1 rounded-full text-xs font-bold cursor-pointer ${
+                    invoiceDirectionFilter === 'incoming'
+                      ? 'bg-[#18181B] text-white'
+                      : 'text-slate-600'
+                  }`}
+                >
+                  فواتير واردة ({overview.incomingInvoicesCount})
+                </button>
+              </div>
+
+              <div className="relative w-full sm:w-64">
                 <Search className="absolute right-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-slate-400" />
                 <input
                   type="text"
                   value={invoiceSearch}
                   onChange={e => setInvoiceSearch(e.target.value)}
-                  placeholder="بحث برقم الفاتورة أو اسم العميل..."
+                  placeholder="بحث برقم الفاتورة، العميل/المورد، الوصف..."
                   className="w-full pr-10 pl-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-800 placeholder:text-slate-400 focus:bg-white focus:border-[#22C55E] focus:outline-none"
                 />
               </div>
@@ -2140,15 +3286,15 @@ export function FinanceView({
               )}
 
               <select
-                value={invoiceDirectionFilter}
+                value={invoicePaymentFilter}
                 onChange={e =>
-                  setInvoiceDirectionFilter(e.target.value as 'all' | InvoiceDirection)
+                  setInvoicePaymentFilter(e.target.value as 'all' | 'settled' | 'unsettled')
                 }
                 className="px-4 py-2 text-xs bg-[#F1F3F5] rounded-full border border-transparent text-slate-700 font-medium focus:bg-white focus:border-[#22C55E] focus:outline-none"
               >
-                <option value="all">جميع الفواتير (صادرة وواردة)</option>
-                <option value="issued">فواتير صادرة</option>
-                <option value="received">فواتير واردة</option>
+                <option value="all">السداد: الكل</option>
+                <option value="settled">مسددة بالكامل</option>
+                <option value="unsettled">غير مسددة</option>
               </select>
 
               <select
@@ -2160,9 +3306,9 @@ export function FinanceView({
               >
                 <option value="all">جميع الحالات</option>
                 <option value="draft">مسودة</option>
-                <option value="sent">مرسلة</option>
-                <option value="partial">مدفوعة جزئياً</option>
-                <option value="paid">مدفوعة</option>
+                <option value="sent">غير مسددة</option>
+                <option value="partial">مسددة جزئياً</option>
+                <option value="paid">مسددة</option>
                 <option value="overdue">متأخرة</option>
                 <option value="cancelled">ملغاة</option>
               </select>
@@ -2173,11 +3319,26 @@ export function FinanceView({
             <EmptyState
               icon={<FileText className="w-6 h-6" />}
               title="لا توجد فواتير مطابقة"
-              description="أنشئ فواتير العملاء مع حساب الضريبة والدفعات وإمكانية الطباعة الاحترافية."
+              description="أصدر فواتير العملاء (صادرة) أو سجّل فواتير الموردين (واردة) مع تتبع حالة السداد."
               action={
-                <Button size="sm" variant="primary" leftIcon={<Plus className="w-4 h-4" />} onClick={() => openCreateInvoiceModal('issued')}>
-                  إنشاء فاتورة
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    leftIcon={<ArrowDownLeft className="w-4 h-4 text-orange-600" />}
+                    onClick={() => openCreateInvoiceModal('incoming')}
+                  >
+                    فاتورة واردة
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    leftIcon={<ArrowUpRight className="w-4 h-4" />}
+                    onClick={() => openCreateInvoiceModal('outgoing')}
+                  >
+                    فاتورة صادرة
+                  </Button>
+                </div>
               }
             />
           ) : (
@@ -2187,21 +3348,23 @@ export function FinanceView({
                   <table className="w-full text-xs text-right">
                     <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
                       <tr>
-                        <th className="py-3 px-4 font-bold">رقم الفاتورة</th>
+                        <th className="py-3 px-4 font-bold">النوع والرقم</th>
                         <th className="py-3 px-4 font-bold">الشركة</th>
-                        <th className="py-3 px-4 font-bold">العميل</th>
-                        <th className="py-3 px-4 font-bold">الإصدار / الاستحقاق</th>
-                        <th className="py-3 px-4 font-bold">الإجمالي</th>
-                        <th className="py-3 px-4 font-bold">المدفوع</th>
-                        <th className="py-3 px-4 font-bold">المتبقي</th>
-                        <th className="py-3 px-4 font-bold">الحالة</th>
+                        <th className="py-3 px-4 font-bold">العميل / الجهة والوصف</th>
+                        <th className="py-3 px-4 font-bold">التاريخ / الاستحقاق</th>
+                        <th className="py-3 px-4 font-bold">القيمة</th>
+                        <th className="py-3 px-4 font-bold">المدفوع / المتبقي</th>
+                        <th className="py-3 px-4 font-bold">حالة السداد</th>
                         <th className="py-3 px-4 font-bold text-center">الإجراءات</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {filteredInvoices.map(inv => {
-                        const effectiveStatus = resolveInvoiceEffectiveStatus(inv);
+                        const dir = getInvoiceDirection(inv);
+                        const isIncoming = dir === 'incoming';
+                        const effectiveStatus = resolveInvoiceEffectiveStatus(inv, todayStr);
                         const isOverdue = effectiveStatus === 'overdue';
+                        const settled = isInvoiceSettled(inv, todayStr);
                         const remaining = Math.max(
                           0,
                           roundCurrency((Number(inv.total) || 0) - (Number(inv.amountPaid) || 0))
@@ -2213,14 +3376,37 @@ export function FinanceView({
                               isOverdue ? 'bg-rose-50/60 hover:bg-rose-50' : 'hover:bg-slate-50/70'
                             }`}
                           >
-                            <td className="py-3 px-4 font-mono font-bold text-slate-900">
-                              {inv.invoiceNumber}
+                            <td className="py-3 px-4">
+                              <span
+                                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold mb-1 ${
+                                  isIncoming
+                                    ? 'bg-orange-50 text-orange-700'
+                                    : 'bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {isIncoming ? (
+                                  <ArrowDownLeft className="w-3 h-3" />
+                                ) : (
+                                  <ArrowUpRight className="w-3 h-3" />
+                                )}
+                                {getInvoiceDirectionLabel(dir)}
+                              </span>
+                              <div className="font-mono font-bold text-slate-900">
+                                {inv.invoiceNumber}
+                              </div>
                             </td>
                             <td className="py-3 px-4 text-slate-700">
                               {companyMap[inv.companyId]?.name || inv.companyId}
                             </td>
-                            <td className="py-3 px-4 font-semibold text-slate-900">
-                              {inv.clientName || clientMap[inv.clientId]?.name || '—'}
+                            <td className="py-3 px-4">
+                              <div className="font-semibold text-slate-900">
+                                {inv.clientName || (inv.clientId ? clientMap[inv.clientId]?.name : '—')}
+                              </div>
+                              {inv.description && (
+                                <div className="text-[11px] text-slate-500 max-w-[220px] truncate">
+                                  {inv.description}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4 tabular-nums text-slate-600">
                               <div>{(inv.issueDate || '').slice(0, 10)}</div>
@@ -2235,11 +3421,13 @@ export function FinanceView({
                             <td className="py-3 px-4 font-extrabold tabular-nums text-slate-900">
                               {formatFinanceAmount(inv.total, inv.currency)}
                             </td>
-                            <td className="py-3 px-4 tabular-nums text-emerald-700 font-semibold">
-                              {formatFinanceAmount(inv.amountPaid, inv.currency)}
-                            </td>
-                            <td className="py-3 px-4 tabular-nums text-amber-700 font-bold">
-                              {formatFinanceAmount(remaining, inv.currency)}
+                            <td className="py-3 px-4 tabular-nums">
+                              <div className="text-emerald-700 font-semibold">
+                                مدفوع: {formatFinanceAmount(inv.amountPaid, inv.currency)}
+                              </div>
+                              <div className="text-amber-700 font-bold text-[11px]">
+                                متبقي: {formatFinanceAmount(remaining, inv.currency)}
+                              </div>
                             </td>
                             <td className="py-3 px-4">
                               <span
@@ -2255,21 +3443,37 @@ export function FinanceView({
                                     : 'bg-blue-50 text-blue-700'
                                 }`}
                               >
-                                {getInvoiceStatusLabel(effectiveStatus)}
+                                {getInvoicePaymentStateLabel(inv, todayStr)}
                               </span>
+                              {effectiveStatus !== 'paid' && effectiveStatus !== 'cancelled' && (
+                                <div className="text-[10px] text-slate-400 mt-0.5">
+                                  {getInvoiceStatusLabel(effectiveStatus)}
+                                </div>
+                              )}
                             </td>
                             <td className="py-3 px-4">
-                              <div className="flex items-center justify-center gap-1.5">
-                                {effectiveStatus !== 'paid' && effectiveStatus !== 'cancelled' && (
-                                  <button
-                                    type="button"
-                                    title="تسجيل دفعة"
-                                    onClick={() => openRecordPaymentModal(inv)}
-                                    className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <CreditCard className="w-3 h-3" />
-                                    <span>دفعة</span>
-                                  </button>
+                              <div className="flex items-center justify-center gap-1">
+                                {!settled && effectiveStatus !== 'cancelled' && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={settlingInvoiceId === inv.id}
+                                      title="تحديد كمسددة بالكامل"
+                                      onClick={() => handleQuickMarkInvoicePaid(inv)}
+                                      className="px-2.5 py-1 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                    >
+                                      <CheckCircle2 className="w-3 h-3" />
+                                      <span>سداد</span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="تسجيل دفعة جزئية"
+                                      onClick={() => openRecordPaymentModal(inv)}
+                                      className="p-1.5 rounded-lg text-emerald-700 hover:bg-emerald-50 cursor-pointer"
+                                    >
+                                      <CreditCard className="w-3.5 h-3.5" />
+                                    </button>
+                                  </>
                                 )}
                                 <button
                                   type="button"
@@ -2307,7 +3511,8 @@ export function FinanceView({
 
               <div className="grid grid-cols-1 gap-3 md:hidden">
                 {filteredInvoices.map(inv => {
-                  const effectiveStatus = resolveInvoiceEffectiveStatus(inv);
+                  const dir = getInvoiceDirection(inv);
+                  const effectiveStatus = resolveInvoiceEffectiveStatus(inv, todayStr);
                   const remaining = Math.max(
                     0,
                     roundCurrency((Number(inv.total) || 0) - (Number(inv.amountPaid) || 0))
@@ -2321,6 +3526,9 @@ export function FinanceView({
                     >
                       <div className="flex items-start justify-between">
                         <div>
+                          <span className="text-[10px] font-bold text-slate-500">
+                            {getInvoiceDirectionLabel(dir)}
+                          </span>
                           <p className="text-sm font-bold text-slate-900 font-mono">
                             {inv.invoiceNumber}
                           </p>
@@ -2332,12 +3540,17 @@ export function FinanceView({
                       </div>
                       <div className="flex items-center justify-between text-[11px] text-slate-500">
                         <span>المتبقي: {formatFinanceAmount(remaining, inv.currency)}</span>
-                        <span>{getInvoiceStatusLabel(effectiveStatus)}</span>
+                        <span>{getInvoicePaymentStateLabel(inv, todayStr)}</span>
                       </div>
                       <div className="flex flex-wrap items-center justify-end gap-1.5 pt-2 border-t border-slate-100">
                         {effectiveStatus !== 'paid' && effectiveStatus !== 'cancelled' && (
-                          <Button size="sm" variant="primary" onClick={() => openRecordPaymentModal(inv)}>
-                            تسجيل دفعة
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            isLoading={settlingInvoiceId === inv.id}
+                            onClick={() => handleQuickMarkInvoicePaid(inv)}
+                          >
+                            تحديد كمسددة
                           </Button>
                         )}
                         <Button size="sm" variant="outline" onClick={() => setPrintInvoice(inv)}>
@@ -2357,204 +3570,37 @@ export function FinanceView({
       )}
 
       {/* ================================================================== */}
-      {/* TAB 4: REPORTS & AUDIT LOG (التقارير والسجل)                       */}
+      {/* TAB 7: REPORTS & AUDIT HISTORY LOG                                 */}
       {/* ================================================================== */}
       {activeTab === 'reports' && (
-        <div className="space-y-4">
-          <Card className="p-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setReportScope('day')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
-                  reportScope === 'day' ? 'bg-[#18181B] text-white' : 'bg-[#F1F3F5] text-slate-700'
-                }`}
-              >
-                تقرير حسب اليوم ({selectedMonth})
-              </button>
-              <button
-                type="button"
-                onClick={() => setReportScope('month')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
-                  reportScope === 'month' ? 'bg-[#18181B] text-white' : 'bg-[#F1F3F5] text-slate-700'
-                }`}
-              >
-                تقرير حسب الشهر
-              </button>
-              <button
-                type="button"
-                onClick={() => setReportScope('company')}
-                className={`px-4 py-1.5 rounded-full text-xs font-bold cursor-pointer ${
-                  reportScope === 'company' ? 'bg-[#18181B] text-white' : 'bg-[#F1F3F5] text-slate-700'
-                }`}
-              >
-                تقرير حسب الشركة ({selectedMonth})
-              </button>
-            </div>
-            <span className="text-xs text-slate-500">جميع الأرقام بالجنيه المصري (EGP)</span>
-          </Card>
-
-          <Card className="overflow-hidden">
-            <div className="overflow-x-auto">
-              {reportScope === 'day' && (
-                <table className="w-full text-xs text-right">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="py-3 px-4 font-bold">التاريخ</th>
-                      <th className="py-3 px-4 font-bold">الإيرادات</th>
-                      <th className="py-3 px-4 font-bold">المصاريف</th>
-                      <th className="py-3 px-4 font-bold">المسحوبات المصروفة</th>
-                      <th className="py-3 px-4 font-bold">الصافي اليومي</th>
-                      <th className="py-3 px-4 font-bold">عدد العمليات</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {dailyReportRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-400">
-                          لا توجد عمليات مسجلة في هذا الشهر.
-                        </td>
-                      </tr>
-                    ) : (
-                      dailyReportRows.map(row => (
-                        <tr key={row.date} className="hover:bg-slate-50/70">
-                          <td className="py-3 px-4 font-semibold tabular-nums">{row.date}</td>
-                          <td className="py-3 px-4 text-emerald-700 font-bold tabular-nums">{formatEGP(row.revenue)}</td>
-                          <td className="py-3 px-4 text-rose-700 tabular-nums">{formatEGP(row.expenses)}</td>
-                          <td className="py-3 px-4 text-purple-700 tabular-nums">{formatEGP(row.withdrawals)}</td>
-                          <td className={`py-3 px-4 font-extrabold tabular-nums ${row.net < 0 ? 'text-rose-700' : 'text-slate-900'}`}>
-                            {formatEGP(row.net)}
-                          </td>
-                          <td className="py-3 px-4 tabular-nums">{row.count}</td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              )}
-
-              {reportScope === 'month' && (
-                <table className="w-full text-xs text-right">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="py-3 px-4 font-bold">الشهر</th>
-                      <th className="py-3 px-4 font-bold">الإيراد الشهري</th>
-                      <th className="py-3 px-4 font-bold">الرواتب المصروفة</th>
-                      <th className="py-3 px-4 font-bold">المصاريف التشغيلية</th>
-                      <th className="py-3 px-4 font-bold">المسحوبات المصروفة</th>
-                      <th className="py-3 px-4 font-bold">الصافي الفعلي</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {monthlyReportRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={6} className="py-8 text-center text-slate-400">
-                          لا توجد بيانات شهرية مسجلة بعد.
-                        </td>
-                      </tr>
-                    ) : (
-                      monthlyReportRows.map(row => (
-                        <tr key={row.month} className="hover:bg-slate-50/70">
-                          <td className="py-3 px-4 font-semibold tabular-nums">{row.month}</td>
-                          <td className="py-3 px-4 text-emerald-700 font-bold tabular-nums">{formatEGP(row.revenue)}</td>
-                          <td className="py-3 px-4 text-slate-700 tabular-nums">{formatEGP(row.salaries)}</td>
-                          <td className="py-3 px-4 text-orange-700 tabular-nums">{formatEGP(row.operating)}</td>
-                          <td className="py-3 px-4 text-purple-700 tabular-nums">{formatEGP(row.withdrawals)}</td>
-                          <td className={`py-3 px-4 font-extrabold tabular-nums ${row.net < 0 ? 'text-rose-700' : 'text-slate-900'}`}>
-                            {formatEGP(row.net)}
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              )}
-
-              {reportScope === 'company' && (
-                <table className="w-full text-xs text-right">
-                  <thead className="bg-slate-50 text-slate-600 border-b border-slate-200">
-                    <tr>
-                      <th className="py-3 px-4 font-bold">الشركة</th>
-                      <th className="py-3 px-4 font-bold">الإيراد</th>
-                      <th className="py-3 px-4 font-bold">الرواتب</th>
-                      <th className="py-3 px-4 font-bold">التشغيل</th>
-                      <th className="py-3 px-4 font-bold">المسحوبات</th>
-                      <th className="py-3 px-4 font-bold">مستحق لنا (صادر)</th>
-                      <th className="py-3 px-4 font-bold">مستحق علينا (وارد)</th>
-                      <th className="py-3 px-4 font-bold">الصافي الفعلي</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-100">
-                    {companyReportRows.map(row => (
-                      <tr key={row.companyId} className="hover:bg-slate-50/70">
-                        <td className="py-3 px-4 font-bold text-slate-900">
-                          {companyMap[row.companyId]?.name || row.companyId}
-                        </td>
-                        <td className="py-3 px-4 text-emerald-700 font-bold tabular-nums">{formatEGP(row.revenue)}</td>
-                        <td className="py-3 px-4 tabular-nums">{formatEGP(row.salaries)}</td>
-                        <td className="py-3 px-4 text-orange-700 tabular-nums">{formatEGP(row.operating)}</td>
-                        <td className="py-3 px-4 text-purple-700 tabular-nums">{formatEGP(row.withdrawals)}</td>
-                        <td className="py-3 px-4 text-amber-700 tabular-nums">{formatEGP(row.issuedUnpaid)}</td>
-                        <td className="py-3 px-4 text-rose-700 tabular-nums">{formatEGP(row.receivedUnpaid)}</td>
-                        <td className={`py-3 px-4 font-extrabold tabular-nums ${row.net < 0 ? 'text-rose-700' : 'text-slate-900'}`}>
-                          {formatEGP(row.net)}
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </Card>
-
-          {/* Audit Log of Recent Financial Transactions */}
-          <Card className="p-5">
-            <h3 className="text-sm font-bold text-slate-900 mb-3">سجل العمليات المالية السابقة ({scopedEntries.length})</h3>
-            {scopedEntries.length === 0 ? (
-              <p className="text-xs text-slate-400">لا توجد عمليات مسجلة في السجل بعد.</p>
-            ) : (
-              <div className="divide-y divide-slate-100 max-h-96 overflow-y-auto">
-                {scopedEntries.slice(0, 30).map(entry => (
-                  <div key={entry.id} className="flex items-center justify-between py-2.5 text-xs gap-2">
-                    <div className="min-w-0">
-                      <span className={`inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold ml-2 ${getEntryTypeBadgeClass(entry.type)}`}>
-                        {getEntryTypeLabel(entry.type)}
-                      </span>
-                      <span className="font-semibold text-slate-900">{entry.title}</span>
-                      <span className="text-slate-400 mr-2 tabular-nums">
-                        · {(entry.date || '').slice(0, 10)} · {companyMap[entry.companyId]?.name || entry.companyId}
-                      </span>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      <span className={`font-bold tabular-nums ${getEntryAmountTextClass(entry.type)}`}>
-                        {formatEGP(entry.amount)}
-                      </span>
-                      <span className="text-[10px] text-slate-500">{getEntryStatusLabel(entry.status)}</span>
-                      <button
-                        type="button"
-                        onClick={() => setReviewEntry(entry)}
-                        className="p-1 text-slate-400 hover:text-slate-900 cursor-pointer"
-                        title="مراجعة التفاصيل"
-                      >
-                        <Eye className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </Card>
-        </div>
+        <FinanceReportsTab
+          entries={scopedEntries}
+          salaries={scopedSalaries}
+          invoices={scopedInvoices}
+          companies={companies}
+          activityLogs={activityLogs}
+          isExporting={isExporting}
+          onExportExcel={handleExportExcel}
+          onInspectEntry={entry => setReviewingEntry(entry)}
+        />
       )}
 
       {/* ================================================================== */}
-      {/* MODAL: ADD / EDIT FINANCE ENTRY                                    */}
+      {/* MODAL: ADD / EDIT FINANCE ENTRY (INCOME, OPEX, WITHDRAWAL, EXP)    */}
       {/* ================================================================== */}
       <Modal
         isOpen={isEntryModalOpen}
         onClose={() => setIsEntryModalOpen(false)}
-        title={editingEntry ? 'تعديل حركة مالية' : 'إضافة حركة مالية جديدة'}
-        subtitle="تسجيل إيراد أو مصروف مرتبط بشركة تابعة"
+        title={
+          editingEntry
+            ? 'تعديل حركة مالية'
+            : entryType === 'withdrawal'
+            ? 'تسجيل مسحوب جديد'
+            : entryType === 'operating_expense'
+            ? 'إضافة مصروف تشغيلي'
+            : 'إضافة حركة مالية جديدة'
+        }
+        subtitle="العملة الموحدة: الجنيه المصري (ج.م)"
         maxWidth="lg"
       >
         <form onSubmit={handleSaveEntry} className="space-y-4" dir="rtl">
@@ -2579,13 +3625,22 @@ export function FinanceView({
                 setEntryType(nextType);
                 if (!editingEntry) {
                   setEntryCategory(getDefaultCategoryForType(nextType));
+                  if (nextType === 'withdrawal') {
+                    setEntryStatus('pending');
+                    if (!entryReason) setEntryReason(FINANCE_WITHDRAWAL_REASONS[0]);
+                    if (!entryResponsiblePerson) {
+                      setEntryResponsiblePerson(currentUser?.displayName || '');
+                    }
+                  } else {
+                    setEntryStatus('paid');
+                  }
                 }
               }}
               options={[
-                { label: 'إيرادات', value: 'income' },
-                { label: 'مصروفات', value: 'expense' },
+                { label: 'إيرادات (يومي / مشروع / تحصيل)', value: 'income' },
                 { label: 'مصاريف تشغيلية', value: 'operating_expense' },
                 { label: 'مسحوبات', value: 'withdrawal' },
+                { label: 'مصروفات عامة', value: 'expense' },
               ]}
             />
           </div>
@@ -2596,7 +3651,11 @@ export function FinanceView({
               required
               value={entryTitle}
               onChange={e => setEntryTitle(e.target.value)}
-              placeholder="مثال: دفعة مشروع تصميم هوية بصرية"
+              placeholder={
+                entryType === 'withdrawal'
+                  ? 'مثال: سحب دفعة توزيع أرباح'
+                  : 'مثال: إيراد حملة تسويقية / فاتورة كهرباء'
+              }
             />
 
             <div>
@@ -2606,19 +3665,49 @@ export function FinanceView({
                 list="finance-category-suggestions"
                 value={entryCategory}
                 onChange={e => setEntryCategory(e.target.value)}
-                placeholder="رواتب، إيجار، معدات..."
+                placeholder="رواتب، إيجار، تشغيل..."
               />
               <datalist id="finance-category-suggestions">
-                {FINANCE_CATEGORIES.map(cat => (
+                {(entryType === 'operating_expense'
+                  ? FINANCE_OPERATING_CATEGORIES
+                  : FINANCE_CATEGORIES
+                ).map(cat => (
                   <option key={cat} value={cat} />
                 ))}
               </datalist>
             </div>
           </div>
 
+          {entryType === 'withdrawal' && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 rounded-2xl bg-purple-50/70 border border-purple-200/80 p-3.5">
+              <div>
+                <Input
+                  label="سبب المسحوب *"
+                  required
+                  list="finance-withdrawal-reasons"
+                  value={entryReason}
+                  onChange={e => setEntryReason(e.target.value)}
+                  placeholder="مسحوبات شخصية، سلفة إدارة..."
+                />
+                <datalist id="finance-withdrawal-reasons">
+                  {FINANCE_WITHDRAWAL_REASONS.map(r => (
+                    <option key={r} value={r} />
+                  ))}
+                </datalist>
+              </div>
+              <Input
+                label="الشخص المسؤول عنه *"
+                required
+                value={entryResponsiblePerson}
+                onChange={e => setEntryResponsiblePerson(e.target.value)}
+                placeholder="اسم المسؤول عن المسحوب"
+              />
+            </div>
+          )}
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
-              label="المبلغ *"
+              label="المبلغ (ج.م) *"
               type="number"
               min="0.01"
               step="0.01"
@@ -2627,18 +3716,18 @@ export function FinanceView({
               onChange={e => setEntryAmount(e.target.value)}
               placeholder="0.00"
             />
-            <Select
-              label="العملة *"
-              value={entryCurrency}
-              onChange={e => setEntryCurrency(e.target.value)}
-              options={FINANCE_CURRENCIES.map(c => ({ label: c, value: c }))}
-            />
             <Input
               label="التاريخ *"
               type="date"
               required
               value={entryDate}
               onChange={e => setEntryDate(e.target.value)}
+            />
+            <Select
+              label="طريقة الدفع"
+              value={entryPaymentMethod}
+              onChange={e => setEntryPaymentMethod(e.target.value)}
+              options={FINANCE_PAYMENT_METHODS.map(m => ({ label: m, value: m }))}
             />
           </div>
 
@@ -2647,19 +3736,31 @@ export function FinanceView({
               label="الحالة *"
               value={entryStatus}
               onChange={e => setEntryStatus(e.target.value as FinanceEntryStatus)}
-              options={[
-                { label: 'مدفوع', value: 'paid' },
-                { label: 'قيد الانتظار', value: 'pending' },
-                { label: 'متأخر', value: 'overdue' },
-                { label: 'ملغي', value: 'cancelled' },
-              ]}
+              options={
+                entryType === 'withdrawal'
+                  ? [
+                      { label: 'قيد الانتظار (لم يُصرف — لا يُخصم)', value: 'pending' },
+                      { label: 'منصرف فعلياً (يُخصم من الرصيد)', value: 'paid' },
+                      { label: 'ملغي', value: 'cancelled' },
+                    ]
+                  : [
+                      { label: 'مدفوع / محصّل فعلياً', value: 'paid' },
+                      { label: 'قيد الانتظار (لا يؤثر على الرصيد الفعلي)', value: 'pending' },
+                      { label: 'متأخر', value: 'overdue' },
+                      { label: 'ملغي', value: 'cancelled' },
+                    ]
+              }
             />
-            <Select
-              label="طريقة الدفع"
-              value={entryPaymentMethod}
-              onChange={e => setEntryPaymentMethod(e.target.value)}
-              options={FINANCE_PAYMENT_METHODS.map(m => ({ label: m, value: m }))}
-            />
+
+            {entryType === 'withdrawal' && entryStatus === 'paid' && (
+              <Input
+                label="تاريخ الصرف الفعلي *"
+                type="date"
+                required
+                value={entryDisbursedAt}
+                onChange={e => setEntryDisbursedAt(e.target.value)}
+              />
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -2712,7 +3813,7 @@ export function FinanceView({
         isOpen={isSalaryModalOpen}
         onClose={() => setIsSalaryModalOpen(false)}
         title={editingSalary ? 'تعديل سجل راتب' : 'إضافة سجل راتب شهري'}
-        subtitle="إدارة الراتب الأساسي والمكافآت والخصومات لموظف محدد"
+        subtitle="إدارة الراتب الأساسي والمكافآت والخصومات لموظف محدد (جنيه مصري)"
         maxWidth="lg"
       >
         <form onSubmit={handleSaveSalary} className="space-y-4" dir="rtl">
@@ -2731,7 +3832,6 @@ export function FinanceView({
                 if (!editingSalary && first) {
                   const defaults = resolveEmployeeDefaultBaseSalary(first.id);
                   setSalaryBase(String(defaults.baseSalary));
-                  setSalaryCurrency(defaults.currency);
                 }
               }}
               options={subsidiaryOptions}
@@ -2747,7 +3847,6 @@ export function FinanceView({
                 if (!editingSalary && nextEmpId) {
                   const defaults = resolveEmployeeDefaultBaseSalary(nextEmpId);
                   setSalaryBase(String(defaults.baseSalary));
-                  setSalaryCurrency(defaults.currency);
                 }
               }}
               options={
@@ -2769,17 +3868,12 @@ export function FinanceView({
               value={salaryMonth}
               onChange={e => setSalaryMonth(e.target.value)}
             />
-            <Select
-              label="العملة *"
-              value={salaryCurrency}
-              onChange={e => setSalaryCurrency(e.target.value)}
-              options={FINANCE_CURRENCIES.map(c => ({ label: c, value: c }))}
-            />
+            <Input label="العملة" disabled value="جنيه مصري (EGP)" />
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
-              label="الراتب الأساسي *"
+              label="الراتب الأساسي (ج.م) *"
               type="number"
               min="0"
               step="0.01"
@@ -2818,7 +3912,7 @@ export function FinanceView({
           <div className="rounded-2xl bg-emerald-50 border border-emerald-200 px-4 py-3 flex items-center justify-between text-xs">
             <span className="font-bold text-emerald-900">صافي الراتب المستحق:</span>
             <span className="text-base font-extrabold text-emerald-700 tabular-nums">
-              {formatFinanceAmount(salaryPreviewNet, salaryCurrency)}
+              {formatFinanceAmount(salaryPreviewNet)}
             </span>
           </div>
 
@@ -2850,7 +3944,7 @@ export function FinanceView({
                 onChange={e => setSalarySyncEntry(e.target.checked)}
                 className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
               />
-              <span>إضافة / تحديث قيد مصروف الراتب في جدول الحركات المالية (بدون تكرار)</span>
+              <span>إضافة / تحديث قيد مصروف الراتب في السجل المالي (بدون تكرار)</span>
             </label>
           )}
 
@@ -2885,7 +3979,7 @@ export function FinanceView({
         isOpen={isProfileModalOpen}
         onClose={() => setIsProfileModalOpen(false)}
         title="تعيين / تعديل الراتب الثابت للموظف"
-        subtitle="يُعتمد تلقائياً في مسيّر الرواتب الشهري ويمكن تغييره في أي وقت"
+        subtitle="يُعتمد تلقائياً في مسيّر الرواتب الشهري (جنيه مصري)"
         maxWidth="md"
       >
         <form onSubmit={handleSaveSalaryProfile} className="space-y-4" dir="rtl">
@@ -2903,11 +3997,9 @@ export function FinanceView({
                 if (first) {
                   const defaults = resolveEmployeeDefaultBaseSalary(first.id);
                   setProfileBaseSalary(String(defaults.baseSalary));
-                  setProfileCurrency(defaults.currency);
                   setProfileNotes(salaryProfileByEmployeeId[first.id]?.notes || '');
                 } else {
                   setProfileBaseSalary('0');
-                  setProfileCurrency('EGP');
                   setProfileNotes('');
                 }
               }}
@@ -2923,7 +4015,6 @@ export function FinanceView({
                 if (nextEmpId) {
                   const defaults = resolveEmployeeDefaultBaseSalary(nextEmpId);
                   setProfileBaseSalary(String(defaults.baseSalary));
-                  setProfileCurrency(defaults.currency);
                   setProfileNotes(salaryProfileByEmployeeId[nextEmpId]?.notes || '');
                 }
               }}
@@ -2941,23 +4032,15 @@ export function FinanceView({
             />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <Input
-              label="الراتب الثابت الأساسي *"
-              type="number"
-              min="0"
-              step="0.01"
-              required
-              value={profileBaseSalary}
-              onChange={e => setProfileBaseSalary(e.target.value)}
-            />
-            <Select
-              label="العملة *"
-              value={profileCurrency}
-              onChange={e => setProfileCurrency(e.target.value)}
-              options={FINANCE_CURRENCIES.map(c => ({ label: c, value: c }))}
-            />
-          </div>
+          <Input
+            label="الراتب الثابت الأساسي (ج.م) *"
+            type="number"
+            min="0"
+            step="0.01"
+            required
+            value={profileBaseSalary}
+            onChange={e => setProfileBaseSalary(e.target.value)}
+          />
 
           <label className="flex items-center gap-2 text-xs font-medium text-slate-700 cursor-pointer">
             <input
@@ -3027,7 +4110,7 @@ export function FinanceView({
                 onChange={e => setPaySalarySyncEntry(e.target.checked)}
                 className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
               />
-              <span>تسجيل قيد مصروف تلقائياً في الحركات المالية (بدون تكرار)</span>
+              <span>تسجيل قيد مصروف تلقائياً في السجل المالي (بدون تكرار)</span>
             </label>
 
             <div className="flex items-center justify-end gap-2 pt-2">
@@ -3048,39 +4131,65 @@ export function FinanceView({
       </Modal>
 
       {/* ================================================================== */}
-      {/* MODAL: CREATE / EDIT INVOICE                                       */}
+      {/* MODAL: CREATE / EDIT INVOICE (OUTGOING OR INCOMING)                */}
       {/* ================================================================== */}
       <Modal
         isOpen={isInvoiceModalOpen}
         onClose={() => setIsInvoiceModalOpen(false)}
-        title={editingInvoice ? `تعديل الفاتورة ${editingInvoice.invoiceNumber}` : 'إنشاء فاتورة عميل جديدة'}
-        subtitle="تُحسب المجاميع الفرعية والضريبة والإجمالي تلقائياً"
+        title={
+          editingInvoice
+            ? `تعديل الفاتورة ${editingInvoice.invoiceNumber}`
+            : invDirection === 'incoming'
+            ? 'تسجيل فاتورة واردة جديدة'
+            : 'إنشاء فاتورة صادرة جديدة'
+        }
+        subtitle="فواتير صادرة (عملاء) وفواتير واردة (موردين وجهات) — جنيه مصري"
         maxWidth="3xl"
       >
         <form onSubmit={handleSaveInvoice} className="space-y-4" dir="rtl">
-          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Select
               label="نوع الفاتورة *"
               value={invDirection}
-              onChange={e => setInvDirection(e.target.value as InvoiceDirection)}
+              onChange={e => {
+                const nextDir = e.target.value as FinanceInvoiceDirection;
+                setInvDirection(nextDir);
+                if (!editingInvoice) {
+                  setInvNumber(
+                    suggestNextInvoiceNumber(invoices, invCompanyId, new Date().getFullYear(), nextDir)
+                  );
+                }
+                if (nextDir === 'outgoing') {
+                  const firstClient = clients.find(c => c.companyId === invCompanyId);
+                  setInvClientId(firstClient?.id || '');
+                } else {
+                  setInvClientId('');
+                }
+              }}
               options={[
-                { label: 'فاتورة صادرة (لعميل)', value: 'issued' },
-                { label: 'فاتورة واردة (من مورد/شركة)', value: 'received' },
+                { label: 'فاتورة صادرة (عميل / مستحقات لنا)', value: 'outgoing' },
+                { label: 'فاتورة واردة (مورد / مستحقات علينا)', value: 'incoming' },
               ]}
             />
+
             <Select
-              label="الشركة التابعة *"
+              label="الشركة المرتبطة *"
               disabled={Boolean(editingInvoice)}
               value={invCompanyId}
               onChange={e => {
                 const nextCid = e.target.value;
                 setInvCompanyId(nextCid);
                 if (!editingInvoice) {
-                  setInvNumber(suggestNextInvoiceNumber(invoices, nextCid));
+                  setInvNumber(
+                    suggestNextInvoiceNumber(invoices, nextCid, new Date().getFullYear(), invDirection)
+                  );
                 }
-                const firstClient = clients.find(c => c.companyId === nextCid);
-                setInvClientId(firstClient?.id || '');
-                setInvPartyName(firstClient?.name || '');
+                if (invDirection === 'outgoing') {
+                  const firstClient = clients.find(c => c.companyId === nextCid);
+                  setInvClientId(firstClient?.id || '');
+                } else {
+                  setInvClientId('');
+                }
                 setInvProjectId('');
               }}
               options={subsidiaryOptions}
@@ -3092,39 +4201,32 @@ export function FinanceView({
               value={invNumber}
               onChange={e => setInvNumber(e.target.value)}
             />
-
-            <Select
-              label="العملة *"
-              value={invCurrency}
-              onChange={e => setInvCurrency(e.target.value)}
-              options={FINANCE_CURRENCIES.map(c => ({ label: c, value: c }))}
-            />
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Select
-              label={invDirection === 'issued' ? 'العميل (اختياري إذا كُتب اسم)' : 'ربط بعميل (اختياري)'}
-              value={invClientId}
-              onChange={e => {
-                const cid = e.target.value;
-                setInvClientId(cid);
-                const found = invoiceModalClients.find(c => c.id === cid);
-                if (found) setInvPartyName(found.name);
-                setInvProjectId('');
-              }}
-              options={[
-                { label: 'جهة / شركة خارجية (إدخال يدوي)', value: '' },
-                ...invoiceModalClients.map(c => ({ label: c.name, value: c.id })),
-              ]}
-            />
-
-            <Input
-              label="الشركة / الجهة المرتبطة *"
-              required
-              value={invPartyName}
-              onChange={e => setInvPartyName(e.target.value)}
-              placeholder="اسم الشركة أو العميل أو المورد"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {invDirection === 'outgoing' ? (
+              <Select
+                label="العميل *"
+                value={invClientId}
+                onChange={e => {
+                  setInvClientId(e.target.value);
+                  setInvProjectId('');
+                }}
+                options={
+                  invoiceModalClients.length > 0
+                    ? invoiceModalClients.map(c => ({ label: c.name, value: c.id }))
+                    : [{ label: 'لا يوجد عملاء مسجلون في هذه الشركة', value: '' }]
+                }
+              />
+            ) : (
+              <Input
+                label="اسم المورد / الجهة *"
+                required
+                value={invVendorName}
+                onChange={e => setInvVendorName(e.target.value)}
+                placeholder="مثال: شركة الكهرباء / مورد معدات..."
+              />
+            )}
 
             <Select
               label="المشروع المرتبط (اختياري)"
@@ -3137,9 +4239,16 @@ export function FinanceView({
             />
           </div>
 
+          <Input
+            label="الوصف العام للفاتورة"
+            value={invDescription}
+            onChange={e => setInvDescription(e.target.value)}
+            placeholder="ملخص سريع عن الفاتورة أو الخدمات المشمولة"
+          />
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
-              label="تاريخ الإصدار *"
+              label="التاريخ / الإصدار *"
               type="date"
               required
               value={invIssueDate}
@@ -3153,15 +4262,23 @@ export function FinanceView({
               onChange={e => setInvDueDate(e.target.value)}
             />
             <Select
-              label="الحالة *"
+              label="حالة السداد *"
               value={invStatus}
-              onChange={e => setInvStatus(e.target.value as FinanceInvoiceStatus)}
+              onChange={e => {
+                const next = e.target.value as FinanceInvoiceStatus;
+                setInvStatus(next);
+                if (next === 'paid') {
+                  setInvAmountPaid(String(invoicePreviewTotals.total));
+                } else if (next === 'sent' || next === 'draft') {
+                  setInvAmountPaid('0');
+                }
+              }}
               options={[
+                { label: 'غير مسددة', value: 'sent' },
+                { label: 'مسددة بالكامل', value: 'paid' },
+                { label: 'مسددة جزئياً', value: 'partial' },
+                { label: 'متأخرة (غير مسددة)', value: 'overdue' },
                 { label: 'مسودة', value: 'draft' },
-                { label: 'مرسلة', value: 'sent' },
-                { label: 'مدفوعة جزئياً', value: 'partial' },
-                { label: 'مدفوعة', value: 'paid' },
-                { label: 'متأخرة', value: 'overdue' },
                 { label: 'ملغاة', value: 'cancelled' },
               ]}
             />
@@ -3170,7 +4287,7 @@ export function FinanceView({
           {/* Line Items */}
           <div className="space-y-2.5 rounded-2xl border border-slate-200 p-4 bg-slate-50/50">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-800">بنود الفاتورة *</span>
+              <span className="text-xs font-bold text-slate-800">بنود وقيمة الفاتورة *</span>
               <Button
                 type="button"
                 size="sm"
@@ -3188,7 +4305,7 @@ export function FinanceView({
               <div key={idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-end">
                 <div className="sm:col-span-6">
                   <Input
-                    label={idx === 0 ? 'الوصف' : undefined}
+                    label={idx === 0 ? 'وصف البند' : undefined}
                     required
                     value={item.description}
                     onChange={e =>
@@ -3198,7 +4315,7 @@ export function FinanceView({
                         )
                       )
                     }
-                    placeholder="وصف الخدمة أو المنتج"
+                    placeholder="وصف الخدمة أو الصنف"
                   />
                 </div>
                 <div className="sm:col-span-2">
@@ -3220,7 +4337,7 @@ export function FinanceView({
                 </div>
                 <div className="sm:col-span-3">
                   <Input
-                    label={idx === 0 ? 'سعر الوحدة' : undefined}
+                    label={idx === 0 ? 'القيمة (ج.م)' : undefined}
                     type="number"
                     min="0"
                     step="0.01"
@@ -3251,7 +4368,7 @@ export function FinanceView({
             ))}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
               label="نسبة الضريبة (%)"
               type="number"
@@ -3262,12 +4379,19 @@ export function FinanceView({
               onChange={e => setInvTaxPercent(e.target.value)}
             />
             <Input
-              label="المبلغ المدفوع حتى الآن"
+              label="المبلغ المدفوع حتى الآن (ج.م)"
               type="number"
               min="0"
               step="0.01"
               value={invAmountPaid}
               onChange={e => setInvAmountPaid(e.target.value)}
+            />
+            <Input
+              label="تاريخ السداد الفعلي"
+              type="date"
+              disabled={(Number(invAmountPaid) || 0) <= 0 && invStatus !== 'paid'}
+              value={invPaidAt}
+              onChange={e => setInvPaidAt(e.target.value)}
             />
           </div>
 
@@ -3275,19 +4399,19 @@ export function FinanceView({
             <div>
               <p className="text-slate-500">المجموع الفرعي</p>
               <p className="font-bold text-slate-900 mt-0.5 tabular-nums">
-                {formatFinanceAmount(invoicePreviewTotals.subtotal, invCurrency)}
+                {formatFinanceAmount(invoicePreviewTotals.subtotal)}
               </p>
             </div>
             <div>
               <p className="text-slate-500">الضريبة ({invTaxPercent || 0}%)</p>
               <p className="font-bold text-slate-900 mt-0.5 tabular-nums">
-                {formatFinanceAmount(invoicePreviewTotals.taxAmount, invCurrency)}
+                {formatFinanceAmount(invoicePreviewTotals.taxAmount)}
               </p>
             </div>
             <div>
               <p className="text-slate-500">الإجمالي النهائي</p>
               <p className="font-extrabold text-emerald-700 mt-0.5 tabular-nums">
-                {formatFinanceAmount(invoicePreviewTotals.total, invCurrency)}
+                {formatFinanceAmount(invoicePreviewTotals.total)}
               </p>
             </div>
           </div>
@@ -3299,7 +4423,11 @@ export function FinanceView({
               onChange={e => setInvSyncEntry(e.target.checked)}
               className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
             />
-            <span>مزامنة المبلغ المدفوع كقيد إيراد في الحركات المالية (بدون تكرار)</span>
+            <span>
+              {invDirection === 'incoming'
+                ? 'مزامنة المسدد كمصروف تشغيلي (فواتير واردة) في السجل المالي بدون تكرار'
+                : 'مزامنة المحصّل كقيد إيراد في السجل المالي بدون تكرار'}
+            </span>
           </label>
 
           <Textarea
@@ -3318,9 +4446,9 @@ export function FinanceView({
               variant="primary"
               size="sm"
               isLoading={isSavingInvoice}
-              disabled={!invClientId}
+              disabled={invDirection === 'outgoing' ? !invClientId : !invVendorName.trim()}
             >
-              {editingInvoice ? 'حفظ التعديلات' : 'إنشاء الفاتورة'}
+              {editingInvoice ? 'حفظ التعديلات' : 'حفظ الفاتورة'}
             </Button>
           </div>
         </form>
@@ -3369,7 +4497,7 @@ export function FinanceView({
             </div>
 
             <Input
-              label="مبلغ الدفعة الجديدة *"
+              label="مبلغ الدفعة الجديدة (ج.م) *"
               type="number"
               min="0.01"
               step="0.01"
@@ -3385,7 +4513,11 @@ export function FinanceView({
                 onChange={e => setPaymentSyncEntry(e.target.checked)}
                 className="rounded border-slate-300 text-[#22C55E] focus:ring-[#22C55E]"
               />
-              <span>إضافة / تحديث قيد الإيراد في الحركات المالية (بدون تكرار)</span>
+              <span>
+                {getInvoiceDirection(paymentModalInvoice) === 'incoming'
+                  ? 'تحديث قيد المصروف التشغيلي في السجل المالي (بدون تكرار)'
+                  : 'تحديث قيد الإيراد في السجل المالي (بدون تكرار)'}
+              </span>
             </label>
 
             <div className="flex items-center justify-end gap-2 pt-2">
@@ -3420,7 +4552,7 @@ export function FinanceView({
                 {deleteTarget.kind === 'salary' &&
                   `هل أنت متأكد من حذف سجل راتب "${deleteTarget.item.employeeName}" (${deleteTarget.item.month})؟ سيتم حذف أي قيد مصروف مرتبط به أيضاً.`}
                 {deleteTarget.kind === 'invoice' &&
-                  `هل أنت متأكد من حذف الفاتورة "${deleteTarget.item.invoiceNumber}"؟ سيتم حذف أي قيد إيراد مرتبط بها أيضاً.`}
+                  `هل أنت متأكد من حذف الفاتورة "${deleteTarget.item.invoiceNumber}"؟ سيتم حذف أي قيد مرتبط بها أيضاً.`}
               </p>
             </div>
 
@@ -3436,11 +4568,24 @@ export function FinanceView({
         )}
       </Modal>
 
+      {/* Entry Review & Audit Details Modal */}
+      <FinanceEntryReviewModal
+        entry={reviewingEntry}
+        company={reviewingEntry ? companyMap[reviewingEntry.companyId] : undefined}
+        client={reviewingEntry?.clientId ? clientMap[reviewingEntry.clientId] : undefined}
+        project={reviewingEntry?.projectId ? projectMap[reviewingEntry.projectId] : undefined}
+        isReviewing={isMarkingReviewed}
+        onApproveReview={handleApproveEntryReview}
+        onExecuteDisbursement={handleExecuteWithdrawal}
+        onEdit={openEditEntryModal}
+        onClose={() => setReviewingEntry(null)}
+      />
+
       {/* Printable Invoice Preview */}
       <FinancePrintInvoiceModal
         invoice={printInvoice}
         company={printInvoice ? companyMap[printInvoice.companyId] : undefined}
-        client={printInvoice ? clientMap[printInvoice.clientId] : undefined}
+        client={printInvoice?.clientId ? clientMap[printInvoice.clientId] : undefined}
         project={printInvoice?.projectId ? projectMap[printInvoice.projectId] : undefined}
         onClose={() => setPrintInvoice(null)}
       />
@@ -3463,84 +4608,6 @@ export function FinanceView({
           onError={msg => showToast(msg, 'error')}
         />
       )}
-
-      {/* Entry Details Review Modal */}
-      <Modal
-        isOpen={!!reviewEntry}
-        onClose={() => setReviewEntry(null)}
-        title="مراجعة تفاصيل العملية المالية"
-        maxWidth="md"
-      >
-        {reviewEntry && (
-          <div className="space-y-2.5 text-xs" dir="rtl">
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">النوع:</span>
-              <span className={`px-2 py-0.5 rounded-full font-bold ${getEntryTypeBadgeClass(reviewEntry.type)}`}>
-                {getEntryTypeLabel(reviewEntry.type)}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">البيان / السبب:</span>
-              <span className="font-bold text-slate-900">{reviewEntry.title}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">{reviewEntry.type === 'withdrawal' ? 'المسؤول عنه:' : 'التصنيف:'}</span>
-              <span className="font-semibold text-slate-800">{reviewEntry.category}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">الشركة:</span>
-              <span className="font-semibold text-slate-800">
-                {companyMap[reviewEntry.companyId]?.name || reviewEntry.companyId}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">القيمة:</span>
-              <span className={`font-extrabold tabular-nums ${getEntryAmountTextClass(reviewEntry.type)}`}>
-                {formatFinanceAmount(reviewEntry.amount, reviewEntry.currency)}
-              </span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">التاريخ:</span>
-              <span className="tabular-nums">{(reviewEntry.date || '').slice(0, 10)}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">الحالة:</span>
-              <span className="font-semibold">{getEntryStatusLabel(reviewEntry.status)}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">طريقة الدفع:</span>
-              <span>{reviewEntry.paymentMethod || '—'}</span>
-            </div>
-            <div className="flex justify-between py-1.5 border-b border-slate-100">
-              <span className="text-slate-500">ملاحظات:</span>
-              <span>{reviewEntry.notes || '—'}</span>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              {reviewEntry.type === 'withdrawal' && reviewEntry.status !== 'paid' && currentUser && (
-                <Button
-                  size="sm"
-                  variant="primary"
-                  onClick={async () => {
-                    await DataService.updateFinanceEntry(
-                      reviewEntry.id,
-                      { status: 'paid' },
-                      currentUser
-                    );
-                    setReviewEntry(null);
-                    showToast('تم تنفيذ صرف المسحوب وخصمه من الرصيد الفعلي', 'success');
-                    onRefresh();
-                  }}
-                >
-                  تنفيذ الصرف الفعلي
-                </Button>
-              )}
-              <Button size="sm" variant="outline" onClick={() => setReviewEntry(null)}>
-                إغلاق
-              </Button>
-            </div>
-          </div>
-        )}
-      </Modal>
     </div>
   );
 }

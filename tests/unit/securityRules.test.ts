@@ -259,4 +259,12 @@ test('firestore.rules Section 15 (Finance) restricts all operations strictly to 
       `Section 15 Finance rules must NOT reference ${forbidden}`
     );
   }
+
+  // Incoming/outgoing invoices and withdrawal/review audit fields must stay validated
+  assert.ok(firestoreRules.includes("'reason', 'responsiblePerson'"));
+  assert.ok(firestoreRules.includes("'disbursedAt', 'reviewedBy', 'reviewedByName', 'reviewedAt'"));
+  assert.ok(firestoreRules.includes("'direction'"));
+  assert.ok(firestoreRules.includes("'description'"));
+  assert.ok(firestoreRules.includes("'paidAt'"));
+  assert.ok(financeSection.includes("request.resource.data.direction == 'incoming'"));
 });

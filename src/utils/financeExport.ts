@@ -14,9 +14,16 @@ import { DEFAULT_SUBSIDIARY_ID, PARENT_COMPANY_ID } from '../config/companies';
 import { formatLocalDate } from './sanitize';
 import { isSuperAdmin } from './rbac';
 import {
-  computeEntriesSummary,
+  FINANCE_PRIMARY_CURRENCY,
+  computeDailyFinanceSeries,
+  computeFinanceOverview,
+  computeMonthlyFinanceReport,
+  getCurrentMonthYM,
   getEntryStatusLabel,
   getEntryTypeLabel,
+  getInvoiceDirection,
+  getInvoiceDirectionLabel,
+  getInvoicePaymentStateLabel,
   getInvoiceStatusLabel,
   getSalaryStatusLabel,
   resolveInvoiceEffectiveStatus,
@@ -24,7 +31,7 @@ import {
   sanitizeExcelSheetName,
 } from './finance';
 
-const MONEY_NUM_FMT = '#,##0.00';
+const MONEY_NUM_FMT = '#,##0.00 "ج.م"';
 
 function getCompanySheetName(company: Company, usedNames: Set<string>): string {
   const preferred =
@@ -141,50 +148,50 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
   const projectMap = Object.fromEntries(projects.map(p => [p.id, p]));
   const todayStr = formatLocalDate(new Date());
 
-  const usedSheetNames = new Set<string>(['الملخص', 'الرواتب', 'الفواتير']);
+  const usedSheetNames = new Set<string>([
+    'الملخص',
+    'الإيرادات اليومية والشهرية',
+    'الرواتب',
+    'الفواتير',
+  ]);
 
-  // 1. Sheet: الملخص (Summary)
+  // 1. Sheet: الملخص (Summary - Strict Realized vs Pending, Zero Double Counting)
   const summarySheet = workbook.addWorksheet('الملخص', {
     views: [{ state: 'frozen', ySplit: 1, rightToLeft: true }],
   });
   summarySheet.columns = [
     { header: 'الشركة', key: 'company', width: 26 },
-    { header: 'إجمالي الإيرادات', key: 'income', width: 20 },
-    { header: 'المصروفات', key: 'generalExpense', width: 20 },
-    { header: 'المصاريف التشغيلية', key: 'operatingExpense', width: 20 },
-    { header: 'المسحوبات', key: 'withdrawals', width: 20 },
-    { header: 'صافي الرصيد', key: 'net', width: 20 },
-    { header: 'إجمالي الرواتب', key: 'salaries', width: 20 },
-    { header: 'إجمالي الفواتير', key: 'invoicesTotal', width: 20 },
-    { header: 'المحصل من الفواتير', key: 'invoicesPaid', width: 20 },
-    { header: 'المتبقي من الفواتير', key: 'invoicesRemaining', width: 20 },
+    { header: 'الإيرادات المحصلة', key: 'income', width: 22 },
+    { header: 'المصاريف التشغيلية المنفذة', key: 'operatingExpense', width: 24 },
+    { header: 'المصروفات والرواتب المنفذة', key: 'generalExpense', width: 24 },
+    { header: 'المسحوبات المنصرفة فعلياً', key: 'withdrawalsPaid', width: 24 },
+    { header: 'المسحوبات قيد الانتظار', key: 'withdrawalsPending', width: 22 },
+    { header: 'صافي الرصيد الفعلي المتاح', key: 'netBalance', width: 24 },
+    { header: 'إجمالي الرواتب', key: 'salariesTotal', width: 20 },
+    { header: 'فواتير صادرة غير مسددة', key: 'outgoingUnpaid', width: 22 },
+    { header: 'فواتير واردة غير مسددة', key: 'incomingUnpaid', width: 22 },
   ];
   styleHeaderRow(summarySheet.getRow(1));
 
   subsidiaries.forEach(sub => {
-    const subEntries = entries.filter(e => e.companyId === sub.id);
-    const subSummary = computeEntriesSummary(subEntries);
-    const subSalaries = salaries
-      .filter(s => s.companyId === sub.id)
-      .reduce((acc, s) => acc + (Number(s.netSalary) || 0), 0);
-    const subInvoices = invoices.filter(
-      inv => inv.companyId === sub.id && resolveInvoiceEffectiveStatus(inv, todayStr) !== 'cancelled'
-    );
-    const invTotal = subInvoices.reduce((acc, inv) => acc + (Number(inv.total) || 0), 0);
-    const invPaid = subInvoices.reduce((acc, inv) => acc + (Number(inv.amountPaid) || 0), 0);
-    const invRemaining = Math.max(0, roundCurrency(invTotal - invPaid));
+    const subOverview = computeFinanceOverview({
+      entries: entries.filter(e => e.companyId === sub.id),
+      salaries: salaries.filter(s => s.companyId === sub.id),
+      invoices: invoices.filter(inv => inv.companyId === sub.id),
+      todayStr,
+    });
 
     summarySheet.addRow({
       company: sub.arabicName ? `${sub.name} — ${sub.arabicName}` : sub.name,
-      income: subSummary.totalIncome,
-      generalExpense: subSummary.totalGeneralExpense,
-      operatingExpense: subSummary.totalOperatingExpense,
-      withdrawals: subSummary.totalWithdrawals,
-      net: subSummary.netBalance,
-      salaries: roundCurrency(subSalaries),
-      invoicesTotal: roundCurrency(invTotal),
-      invoicesPaid: roundCurrency(invPaid),
-      invoicesRemaining: invRemaining,
+      income: subOverview.totalIncome,
+      operatingExpense: subOverview.totalOperatingExpense,
+      generalExpense: subOverview.totalGeneralExpense,
+      withdrawalsPaid: subOverview.totalWithdrawals,
+      withdrawalsPending: subOverview.pendingWithdrawals,
+      netBalance: subOverview.netBalance,
+      salariesTotal: subOverview.totalPayroll,
+      outgoingUnpaid: subOverview.outgoingUnpaidAmount,
+      incomingUnpaid: subOverview.incomingUnpaidAmount,
     });
   });
 
@@ -212,7 +219,105 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
   }
   styleTotalsRow(summaryTotalRow, [2, 3, 4, 5, 6, 7, 8, 9, 10]);
 
-  // 2. Sheet: الرواتب (Salaries)
+  // 2. Sheet: الإيرادات اليومية والشهرية (Daily -> Monthly Revenue & Payroll Linkage)
+  const dailyMonthlySheet = workbook.addWorksheet('الإيرادات اليومية والشهرية', {
+    views: [{ state: 'frozen', ySplit: 1, rightToLeft: true }],
+  });
+  dailyMonthlySheet.columns = [
+    { header: 'التاريخ / الشهر', key: 'period', width: 18 },
+    { header: 'النطاق', key: 'scope', width: 22 },
+    { header: 'الإيراد اليومي المحقق', key: 'income', width: 22 },
+    { header: 'المصاريف التشغيلية', key: 'operatingExpense', width: 20 },
+    { header: 'مصروفات عامة', key: 'generalExpense', width: 18 },
+    { header: 'الرواتب المصروفة', key: 'salariesPaid', width: 20 },
+    { header: 'المسحوبات المنصرفة', key: 'withdrawalsPaid', width: 20 },
+    { header: 'صافي التدفق الفعلي', key: 'net', width: 20 },
+    { header: 'مستحقات قيد الانتظار', key: 'pending', width: 20 },
+    { header: 'عدد الحركات', key: 'transactionsCount', width: 14 },
+  ];
+  styleHeaderRow(dailyMonthlySheet.getRow(1));
+
+  const dailyRows = computeDailyFinanceSeries({ entries, salaries, invoices });
+  dailyRows.forEach(row => {
+    const pendingTotal = roundCurrency(
+      row.pendingIncome + row.pendingExpenses + row.pendingWithdrawals
+    );
+    dailyMonthlySheet.addRow({
+      period: row.date,
+      scope: 'إيراد وتدفق يومي',
+      income: row.income,
+      operatingExpense: row.operatingExpense,
+      generalExpense: row.generalExpense,
+      salariesPaid: row.salariesPaid,
+      withdrawalsPaid: row.withdrawalsPaid,
+      net: row.net,
+      pending: pendingTotal,
+      transactionsCount: row.transactionsCount,
+    });
+  });
+
+  if (dailyRows.length > 0) {
+    styleDataRows(dailyMonthlySheet, 2, 1 + dailyRows.length, [3, 4, 5, 6, 7, 8, 9]);
+  }
+
+  // Monthly rollup rows calculated directly from daily rows + linked salaries
+  const monthKeys = new Set<string>([getCurrentMonthYM()]);
+  dailyRows.forEach(r => {
+    if (r.date.length >= 7) monthKeys.add(r.date.slice(0, 7));
+  });
+  salaries.forEach(s => {
+    if (s.month) monthKeys.add(s.month);
+  });
+
+  const sortedMonths = Array.from(monthKeys).sort((a, b) => b.localeCompare(a));
+  const monthlySectionHeaderIdx = dailyMonthlySheet.rowCount + 2;
+  const monthlyHeaderRow = dailyMonthlySheet.getRow(monthlySectionHeaderIdx);
+  monthlyHeaderRow.values = [
+    'ملخص الشهر',
+    'الإيراد الشهري (مجموع اليومي)',
+    'التشغيل الشهري',
+    'مصروفات عامة',
+    'إجمالي الرواتب الشهرية',
+    'رواتب مصروفة',
+    'رواتب متبقية',
+    'مسحوبات منصرفة',
+    'صافي الرصيد الفعلي',
+    'أيام النشاط',
+  ];
+  styleHeaderRow(monthlyHeaderRow, 'FF18181B');
+
+  const monthlyStartDataRow = monthlySectionHeaderIdx + 1;
+  sortedMonths.forEach(m => {
+    const report = computeMonthlyFinanceReport({
+      entries,
+      salaries,
+      invoices,
+      month: m,
+    });
+    dailyMonthlySheet.addRow([
+      m,
+      report.monthlyIncome,
+      report.monthlyOperatingExpense,
+      report.monthlyGeneralExpense,
+      report.monthlySalariesTotal,
+      report.monthlySalariesPaid,
+      report.monthlySalariesPending,
+      report.monthlyWithdrawalsPaid,
+      report.monthlyActualNetBalance,
+      report.daysWithActivity,
+    ]);
+  });
+
+  if (sortedMonths.length > 0) {
+    styleDataRows(
+      dailyMonthlySheet,
+      monthlyStartDataRow,
+      monthlyStartDataRow + sortedMonths.length - 1,
+      [2, 3, 4, 5, 6, 7, 8, 9]
+    );
+  }
+
+  // 3. Sheet: الرواتب (Salaries)
   const salarySheet = workbook.addWorksheet('الرواتب', {
     views: [{ state: 'frozen', ySplit: 1, rightToLeft: true }],
   });
@@ -220,10 +325,10 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
     { header: 'الشركة', key: 'company', width: 20 },
     { header: 'الشهر', key: 'month', width: 12 },
     { header: 'الموظف', key: 'employeeName', width: 24 },
-    { header: 'الراتب الأساسي', key: 'baseSalary', width: 16 },
-    { header: 'المكافآت', key: 'bonus', width: 14 },
-    { header: 'الخصومات', key: 'deductions', width: 14 },
-    { header: 'صافي الراتب', key: 'netSalary', width: 16 },
+    { header: 'الراتب الأساسي', key: 'baseSalary', width: 18 },
+    { header: 'المكافآت', key: 'bonus', width: 16 },
+    { header: 'الخصومات', key: 'deductions', width: 16 },
+    { header: 'صافي الراتب', key: 'netSalary', width: 18 },
     { header: 'العملة', key: 'currency', width: 10 },
     { header: 'الحالة', key: 'status', width: 14 },
     { header: 'تاريخ الصرف', key: 'paidAt', width: 16 },
@@ -242,7 +347,7 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
       bonus: Number(s.bonus) || 0,
       deductions: Number(s.deductions) || 0,
       netSalary: Number(s.netSalary) || 0,
-      currency: s.currency || 'EGP',
+      currency: s.currency || FINANCE_PRIMARY_CURRENCY,
       status: getSalaryStatusLabel(s.status),
       paidAt: s.paidAt ? s.paidAt.slice(0, 10) : '',
       notes: s.notes || '',
@@ -269,23 +374,25 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
     styleTotalsRow(totalRow, [4, 5, 6, 7]);
   }
 
-  // 3. Sheet: الفواتير (Invoices)
+  // 4. Sheet: الفواتير (Invoices: Outgoing & Incoming)
   const invoiceSheet = workbook.addWorksheet('الفواتير', {
     views: [{ state: 'frozen', ySplit: 1, rightToLeft: true }],
   });
   invoiceSheet.columns = [
     { header: 'الشركة', key: 'company', width: 18 },
+    { header: 'نوع الفاتورة', key: 'direction', width: 16 },
     { header: 'رقم الفاتورة', key: 'invoiceNumber', width: 18 },
-    { header: 'العميل', key: 'clientName', width: 24 },
+    { header: 'العميل / الجهة', key: 'clientName', width: 24 },
+    { header: 'الوصف', key: 'description', width: 28 },
     { header: 'تاريخ الإصدار', key: 'issueDate', width: 14 },
     { header: 'تاريخ الاستحقاق', key: 'dueDate', width: 14 },
-    { header: 'المجموع الفرعي', key: 'subtotal', width: 16 },
-    { header: 'الضريبة %', key: 'taxPercent', width: 12 },
-    { header: 'الإجمالي', key: 'total', width: 16 },
-    { header: 'المدفوع', key: 'amountPaid', width: 16 },
-    { header: 'المتبقي', key: 'remaining', width: 16 },
+    { header: 'الإجمالي', key: 'total', width: 18 },
+    { header: 'المدفوع', key: 'amountPaid', width: 18 },
+    { header: 'المتبقي', key: 'remaining', width: 18 },
     { header: 'العملة', key: 'currency', width: 10 },
-    { header: 'الحالة', key: 'status', width: 16 },
+    { header: 'حالة السداد', key: 'paymentState', width: 14 },
+    { header: 'الحالة التفصيلية', key: 'status', width: 18 },
+    { header: 'تاريخ السداد الفعلي', key: 'paidAt', width: 16 },
   ];
   styleHeaderRow(invoiceSheet.getRow(1));
 
@@ -296,45 +403,51 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
     const total = Number(inv.total) || 0;
     const paid = Number(inv.amountPaid) || 0;
     const remaining = Math.max(0, roundCurrency(total - paid));
+    const dir = getInvoiceDirection(inv);
 
     invoiceSheet.addRow({
       company: comp ? comp.name : inv.companyId,
+      direction: getInvoiceDirectionLabel(dir),
       invoiceNumber: inv.invoiceNumber,
-      clientName: inv.clientName || clientMap[inv.clientId]?.name || '',
+      clientName: inv.clientName || (inv.clientId ? clientMap[inv.clientId]?.name : '') || '',
+      description:
+        inv.description || inv.items.map(i => i.description).filter(Boolean).join('، '),
       issueDate: (inv.issueDate || '').slice(0, 10),
       dueDate: (inv.dueDate || '').slice(0, 10),
-      subtotal: Number(inv.subtotal) || 0,
-      taxPercent: Number(inv.taxPercent) || 0,
       total,
       amountPaid: paid,
       remaining,
-      currency: inv.currency || 'EGP',
+      currency: inv.currency || FINANCE_PRIMARY_CURRENCY,
+      paymentState: getInvoicePaymentStateLabel(inv, todayStr),
       status: getInvoiceStatusLabel(effectiveStatus),
+      paidAt: inv.paidAt ? inv.paidAt.slice(0, 10) : '',
     });
   });
 
   if (sortedInvoices.length > 0) {
     const lastRow = 1 + sortedInvoices.length;
-    styleDataRows(invoiceSheet, 2, lastRow, [6, 8, 9, 10]);
+    styleDataRows(invoiceSheet, 2, lastRow, [8, 9, 10]);
     const totalRow = invoiceSheet.getRow(lastRow + 1);
     totalRow.values = [
       'الإجمالي',
       '',
+      '',
       `${sortedInvoices.length} فاتورة`,
       '',
       '',
-      { formula: `SUM(F2:F${lastRow})` },
       '',
       { formula: `SUM(H2:H${lastRow})` },
       { formula: `SUM(I2:I${lastRow})` },
       { formula: `SUM(J2:J${lastRow})` },
       '',
       '',
+      '',
+      '',
     ];
-    styleTotalsRow(totalRow, [6, 8, 9, 10]);
+    styleTotalsRow(totalRow, [8, 9, 10]);
   }
 
-  // 4. Per-company transaction sheets (LUMÉRÉ, NEX AURA, ORDARK, + any extra subsidiaries)
+  // 5. Per-company transaction sheets (LUMÉRÉ, NEX AURA, ORDARK, + any extra subsidiaries)
   subsidiaries.forEach(sub => {
     const sheetName = getCompanySheetName(sub, usedSheetNames);
     const sheet = workbook.addWorksheet(sheetName, {
@@ -343,14 +456,18 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
 
     sheet.columns = [
       { header: 'التاريخ', key: 'date', width: 14 },
-      { header: 'النوع', key: 'type', width: 12 },
+      { header: 'النوع', key: 'type', width: 16 },
       { header: 'التصنيف', key: 'category', width: 16 },
       { header: 'العنوان', key: 'title', width: 28 },
-      { header: 'المبلغ', key: 'amount', width: 16 },
+      { header: 'المبلغ', key: 'amount', width: 18 },
       { header: 'العملة', key: 'currency', width: 10 },
-      { header: 'الحالة', key: 'status', width: 14 },
-      { header: 'العميل', key: 'client', width: 22 },
-      { header: 'المشروع', key: 'project', width: 22 },
+      { header: 'الحالة', key: 'status', width: 18 },
+      { header: 'السبب', key: 'reason', width: 22 },
+      { header: 'المسؤول عنه', key: 'responsiblePerson', width: 20 },
+      { header: 'تاريخ الصرف الفعلي', key: 'disbursedAt', width: 16 },
+      { header: 'حالة المراجعة', key: 'reviewedStatus', width: 22 },
+      { header: 'العميل', key: 'client', width: 20 },
+      { header: 'المشروع', key: 'project', width: 20 },
       { header: 'طريقة الدفع', key: 'paymentMethod', width: 16 },
       { header: 'ملاحظات', key: 'notes', width: 30 },
     ];
@@ -367,8 +484,14 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
         category: entry.category,
         title: entry.title,
         amount: Number(entry.amount) || 0,
-        currency: entry.currency || 'EGP',
-        status: getEntryStatusLabel(entry.status),
+        currency: entry.currency || FINANCE_PRIMARY_CURRENCY,
+        status: getEntryStatusLabel(entry.status, entry.type),
+        reason: entry.reason || '',
+        responsiblePerson: entry.responsiblePerson || '',
+        disbursedAt: entry.disbursedAt ? entry.disbursedAt.slice(0, 10) : '',
+        reviewedStatus: entry.reviewedAt
+          ? `تمت المراجعة (${entry.reviewedByName || 'المدير الأعلى'})`
+          : 'بانتظار المراجعة',
         client: entry.clientId ? clientMap[entry.clientId]?.name || '' : '',
         project: entry.projectId ? projectMap[entry.projectId]?.name || '' : '',
         paymentMethod: entry.paymentMethod || '',
@@ -386,6 +509,10 @@ export async function exportFinanceToExcel(params: ExportFinanceWorkbookParams):
         '',
         `${companyEntries.length} حركة`,
         { formula: `SUM(E2:E${lastRow})` },
+        '',
+        '',
+        '',
+        '',
         '',
         '',
         '',
@@ -426,6 +553,9 @@ export interface ImportedFinanceEntryCandidate {
   currency: string;
   date: string;
   status: FinanceEntryStatus;
+  reason?: string;
+  responsiblePerson?: string;
+  disbursedAt?: string;
   clientId?: string;
   clientName?: string;
   projectId?: string;
@@ -486,7 +616,16 @@ function parseEntryTypeFromCell(raw: string): FinanceEntryType | null {
 
 function parseEntryStatusFromCell(raw: string): FinanceEntryStatus {
   const v = raw.trim().toLowerCase();
-  if (v === 'pending' || v === 'قيد الانتظار' || v === 'معلق') return 'pending';
+  if (
+    v === 'pending' ||
+    v === 'قيد الانتظار' ||
+    v === 'قيد الانتظار (لم يُصرف)' ||
+    v === 'معلق' ||
+    v === 'غير مسدد' ||
+    v === 'غير مسددة'
+  ) {
+    return 'pending';
+  }
   if (v === 'overdue' || v === 'متأخر' || v === 'متاخر') return 'overdue';
   if (v === 'cancelled' || v === 'ملغي' || v === 'ملغى') return 'cancelled';
   return 'paid';
@@ -529,7 +668,12 @@ export async function parseFinanceExcelImport(params: {
   await workbook.xlsx.load(buffer);
 
   const subsidiaries = companies.filter(c => c.id !== PARENT_COMPANY_ID && c.type !== 'parent');
-  const summarySheetNames = new Set(['الملخص', 'الرواتب', 'الفواتير']);
+  const summarySheetNames = new Set([
+    'الملخص',
+    'الإيرادات اليومية والشهرية',
+    'الرواتب',
+    'الفواتير',
+  ]);
 
   const resolveCompanyBySheetName = (sheetName: string): Company | undefined => {
     const clean = sheetName.trim().toLowerCase();
@@ -568,7 +712,12 @@ export async function parseFinanceExcelImport(params: {
       else if (h === 'المبلغ' || h === 'amount') colIndexByField.amount = colNumber;
       else if (h === 'العملة' || h === 'currency') colIndexByField.currency = colNumber;
       else if (h === 'الحالة' || h === 'status') colIndexByField.status = colNumber;
-      else if (h === 'العميل' || h === 'client') colIndexByField.client = colNumber;
+      else if (h === 'السبب' || h === 'reason') colIndexByField.reason = colNumber;
+      else if (h === 'المسؤول عنه' || h === 'المسؤول' || h === 'responsibleperson') {
+        colIndexByField.responsiblePerson = colNumber;
+      } else if (h === 'تاريخ الصرف الفعلي' || h === 'disbursedat') {
+        colIndexByField.disbursedAt = colNumber;
+      } else if (h === 'العميل' || h === 'client') colIndexByField.client = colNumber;
       else if (h === 'المشروع' || h === 'project') colIndexByField.project = colNumber;
       else if (h === 'طريقة الدفع' || h === 'paymentmethod' || h === 'payment method') {
         colIndexByField.paymentMethod = colNumber;
@@ -636,12 +785,20 @@ export async function parseFinanceExcelImport(params: {
       const category =
         (colIndexByField.category ? normalizeCellString(row.getCell(colIndexByField.category).value) : '') ||
         'أخرى';
-      const currency =
-        (colIndexByField.currency ? normalizeCellString(row.getCell(colIndexByField.currency).value) : '') ||
-        'EGP';
+      const currency = FINANCE_PRIMARY_CURRENCY;
       const status = colIndexByField.status
         ? parseEntryStatusFromCell(normalizeCellString(row.getCell(colIndexByField.status).value))
         : 'paid';
+
+      const reason = colIndexByField.reason
+        ? normalizeCellString(row.getCell(colIndexByField.reason).value)
+        : '';
+      const responsiblePerson = colIndexByField.responsiblePerson
+        ? normalizeCellString(row.getCell(colIndexByField.responsiblePerson).value)
+        : '';
+      const rawDisbursed = colIndexByField.disbursedAt
+        ? normalizeDateFromCell(row.getCell(colIndexByField.disbursedAt).value)
+        : null;
 
       const rawClientName = colIndexByField.client
         ? normalizeCellString(row.getCell(colIndexByField.client).value)
@@ -684,6 +841,9 @@ export async function parseFinanceExcelImport(params: {
         currency,
         date: parsedDate,
         status,
+        reason: reason || undefined,
+        responsiblePerson: responsiblePerson || undefined,
+        disbursedAt: status === 'paid' && rawDisbursed ? rawDisbursed : undefined,
         clientId: matchedClient?.id,
         clientName: matchedClient?.name,
         projectId: matchedProject?.id,

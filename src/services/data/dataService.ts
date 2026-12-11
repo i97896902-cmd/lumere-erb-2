@@ -13,6 +13,7 @@ import {
   limit,
   onSnapshot,
   Unsubscribe,
+  deleteField,
 } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import { auth, db, storage, handleFirestoreError, OperationType } from '../../lib/firebase';
@@ -37,11 +38,8 @@ import {
   FinanceSalary,
   FinanceSalaryProfile,
   FinanceInvoice,
+  FinanceInvoiceDirection,
   FinanceSourceType,
-  DailyRevenue,
-  OperatingExpense,
-  FinanceExpense,
-  InvoiceRecord,
 } from '../../types';
 import {
   DEFAULT_SUBSIDIARY_ID,
@@ -76,10 +74,6 @@ const FINANCE_ENTRIES_COLLECTION = 'finance_entries';
 const FINANCE_SALARIES_COLLECTION = 'finance_salaries';
 const FINANCE_SALARY_PROFILES_COLLECTION = 'finance_salary_profiles';
 const FINANCE_INVOICES_COLLECTION = 'finance_invoices';
-const FINANCE_DAILY_REVENUE_COLLECTION = 'finance_daily_revenue';
-const FINANCE_OPERATING_EXPENSES_COLLECTION = 'finance_operating_expenses';
-const FINANCE_EXPENSES_COLLECTION = 'finance_expenses';
-const FINANCE_INVOICE_RECORDS_COLLECTION = 'finance_invoices';
 
 export interface StoredReport {
   id: string;
@@ -1667,8 +1661,8 @@ export const FirestoreDataService = {
           currency: params.currency || 'EGP',
           date: params.date,
           status: 'paid',
-          clientId: params.clientId,
-          projectId: params.projectId,
+          clientId: params.clientId || deleteField(),
+          projectId: params.projectId || deleteField(),
           paymentMethod: params.paymentMethod,
           notes: params.notes,
           updatedAt: now,
@@ -1768,14 +1762,28 @@ export const FirestoreDataService = {
     try {
       const now = new Date().toISOString();
       const targetCompanyId = resolveFinanceCompanyId(entryData.companyId, safeActor);
+      const cleanDate = (entryData.date || formatLocalDate(new Date())).slice(0, 10);
+      const isPaidWithdrawal = entryData.type === 'withdrawal' && entryData.status === 'paid';
+      const disbursedAt =
+        entryData.status === 'paid'
+          ? entryData.disbursedAt
+            ? entryData.disbursedAt.slice(0, 10)
+            : isPaidWithdrawal
+              ? cleanDate
+              : undefined
+          : undefined;
+
       const payload = stripUndefined({
         ...entryData,
         companyId: targetCompanyId,
         title: entryData.title.trim(),
         category: (entryData.category || 'أخرى').trim(),
         amount,
-        currency: (entryData.currency || 'EGP').trim(),
-        date: (entryData.date || formatLocalDate(new Date())).slice(0, 10),
+        currency: (entryData.currency || 'EGP').trim() || 'EGP',
+        date: cleanDate,
+        reason: entryData.reason?.trim() || undefined,
+        responsiblePerson: entryData.responsiblePerson?.trim() || undefined,
+        disbursedAt,
         createdBy: safeActor.id,
         createdAt: now,
         updatedAt: now,
@@ -1820,18 +1828,48 @@ export const FirestoreDataService = {
 
     try {
       const now = new Date().toISOString();
+      const entryRef = doc(db, FINANCE_ENTRIES_COLLECTION, entryId);
+      const existingSnap = await getDoc(entryRef);
+      const existing = (existingSnap.exists() ? existingSnap.data() : {}) as Partial<FinanceEntry>;
+
+      const nextType = partial.type ?? existing.type;
+      const nextStatus = partial.status ?? existing.status;
+      const nextDate = (partial.date ?? existing.date ?? formatLocalDate(new Date())).slice(0, 10);
+
+      let nextDisbursedAt: string | ReturnType<typeof deleteField> | undefined = undefined;
+      if (nextStatus === 'paid') {
+        if (partial.disbursedAt) {
+          nextDisbursedAt = partial.disbursedAt.slice(0, 10);
+        } else if (nextType === 'withdrawal') {
+          nextDisbursedAt = (existing.disbursedAt || nextDate || formatLocalDate(new Date())).slice(0, 10);
+        }
+      } else if (partial.status !== undefined) {
+        nextDisbursedAt = deleteField();
+      }
+
       const { companyId: _ignoredCompanyId, ...safePartial } = partial;
       await updateDoc(
-        doc(db, FINANCE_ENTRIES_COLLECTION, entryId),
+        entryRef,
         stripUndefined({
           ...safePartial,
+          ...(partial.title !== undefined ? { title: partial.title.trim() } : {}),
+          ...(partial.category !== undefined ? { category: partial.category.trim() || 'أخرى' } : {}),
+          ...(partial.reason !== undefined
+            ? { reason: partial.reason.trim() || deleteField() }
+            : {}),
+          ...(partial.responsiblePerson !== undefined
+            ? { responsiblePerson: partial.responsiblePerson.trim() || deleteField() }
+            : {}),
+          ...(partial.clientId === undefined && 'clientId' in partial ? { clientId: deleteField() } : {}),
+          ...(partial.projectId === undefined && 'projectId' in partial ? { projectId: deleteField() } : {}),
+          ...(nextDisbursedAt !== undefined ? { disbursedAt: nextDisbursedAt } : {}),
           updatedAt: now,
         })
       );
 
       try {
         await this.logActivity({
-          companyId: resolveFinanceCompanyId(partial.companyId, safeActor),
+          companyId: resolveFinanceCompanyId(existing.companyId || partial.companyId, safeActor),
           actorId: safeActor.id,
           actorName: safeActor.displayName,
           actorRole: normalizeRole(safeActor.role, safeActor.email),
@@ -1843,6 +1881,48 @@ export const FirestoreDataService = {
         });
       } catch (logErr) {
         console.warn('Non-blocking finance activity log warning:', logErr);
+      }
+    } catch (err) {
+      handleFirestoreError(err, OperationType.UPDATE, `${FINANCE_ENTRIES_COLLECTION}/${entryId}`);
+    }
+  },
+
+  async reviewFinanceEntry(
+    entryId: string,
+    actor: User,
+    companyId?: string
+  ): Promise<void> {
+    const safeActor = assertSuperAdminActor(actor);
+    try {
+      const now = new Date().toISOString();
+      const entryRef = doc(db, FINANCE_ENTRIES_COLLECTION, entryId);
+      const existingSnap = await getDoc(entryRef);
+      const existing = (existingSnap.exists() ? existingSnap.data() : {}) as Partial<FinanceEntry>;
+
+      await updateDoc(
+        entryRef,
+        stripUndefined({
+          reviewedBy: safeActor.id,
+          reviewedByName: safeActor.displayName || safeActor.fullName || safeActor.email,
+          reviewedAt: now,
+          updatedAt: now,
+        })
+      );
+
+      try {
+        await this.logActivity({
+          companyId: resolveFinanceCompanyId(existing.companyId || companyId, safeActor),
+          actorId: safeActor.id,
+          actorName: safeActor.displayName,
+          actorRole: normalizeRole(safeActor.role, safeActor.email),
+          action: 'Finance Entry Reviewed',
+          target: 'مراجعة واعتماد حركة مالية (مقيد للمدير الأعلى)',
+          targetId: entryId,
+          timestamp: now,
+          metadata: 'تمت مراجعة وتدقيق تفاصيل الحركة المالية',
+        });
+      } catch (logErr) {
+        console.warn('Non-blocking finance review activity log warning:', logErr);
       }
     } catch (err) {
       handleFirestoreError(err, OperationType.UPDATE, `${FINANCE_ENTRIES_COLLECTION}/${entryId}`);
@@ -2348,6 +2428,17 @@ export const FirestoreDataService = {
       throw new Error('رقم الفاتورة مطلوب.');
     }
 
+    const direction: FinanceInvoiceDirection =
+      invoiceData.direction === 'incoming' ? 'incoming' : 'outgoing';
+    const cleanClientId = invoiceData.clientId?.trim() || undefined;
+    const cleanClientName = (invoiceData.clientName || '').trim();
+    if (direction === 'outgoing' && !cleanClientId) {
+      throw new Error('يرجى اختيار العميل للفاتورة الصادرة.');
+    }
+    if (!cleanClientName) {
+      throw new Error('اسم الجهة أو العميل مطلوب.');
+    }
+
     const now = new Date().toISOString();
     const targetCompanyId = resolveFinanceCompanyId(invoiceData.companyId, safeActor);
     const taxPercent = Math.min(100, Math.max(0, Number(invoiceData.taxPercent) || 0));
@@ -2361,25 +2452,31 @@ export const FirestoreDataService = {
           : amountPaid > 0 && invoiceData.status !== 'draft'
             ? 'partial'
             : invoiceData.status;
+    const paidAt =
+      amountPaid > 0 && nextStatus !== 'cancelled'
+        ? (invoiceData.paidAt || formatLocalDate(new Date())).slice(0, 10)
+        : undefined;
 
     try {
       const payload = stripUndefined({
         companyId: targetCompanyId,
-        direction: invoiceData.direction || 'issued',
+        direction,
         invoiceNumber: invoiceData.invoiceNumber.trim(),
-        clientId: invoiceData.clientId || '',
-        clientName: invoiceData.clientName,
-        projectId: invoiceData.projectId,
+        clientId: cleanClientId,
+        clientName: cleanClientName,
+        projectId: invoiceData.projectId?.trim() || undefined,
+        description: invoiceData.description?.trim() || undefined,
         issueDate: (invoiceData.issueDate || formatLocalDate(new Date())).slice(0, 10),
         dueDate: (invoiceData.dueDate || formatLocalDate(new Date())).slice(0, 10),
+        paidAt,
         items: invoiceData.items,
         subtotal,
         taxPercent,
         total,
         amountPaid,
-        currency: (invoiceData.currency || 'EGP').trim(),
+        currency: (invoiceData.currency || 'EGP').trim() || 'EGP',
         status: nextStatus,
-        notes: invoiceData.notes,
+        notes: invoiceData.notes?.trim() || undefined,
         createdBy: safeActor.id,
         createdAt: now,
         updatedAt: now,
@@ -2388,22 +2485,24 @@ export const FirestoreDataService = {
       const docRef = await addDoc(collection(db, FINANCE_INVOICES_COLLECTION), payload);
 
       if (options?.syncFinanceEntry && amountPaid > 0 && nextStatus !== 'cancelled') {
-        const isReceived = payload.direction === 'received';
+        const isIncoming = direction === 'incoming';
         await this._syncLinkedFinanceEntry(
           {
             sourceType: 'invoice',
             sourceId: docRef.id,
             companyId: targetCompanyId,
-            type: isReceived ? 'expense' : 'income',
-            category: isReceived ? 'فواتير واردة' : 'عملاء',
-            title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${payload.invoiceNumber} — ${payload.clientName}`,
+            type: isIncoming ? 'operating_expense' : 'income',
+            category: isIncoming ? 'فواتير واردة' : 'عملاء',
+            title: isIncoming
+              ? `سداد فاتورة واردة ${payload.invoiceNumber} — ${payload.clientName}`
+              : `تحصيل فاتورة ${payload.invoiceNumber} — ${payload.clientName}`,
             amount: amountPaid,
             currency: payload.currency,
-            date: formatLocalDate(new Date()),
-            clientId: payload.clientId || undefined,
+            date: paidAt || formatLocalDate(new Date()),
+            clientId: payload.clientId,
             projectId: payload.projectId,
             paymentMethod: 'تحويل بنكي',
-            notes: payload.notes,
+            notes: payload.description || payload.notes,
           },
           safeActor
         );
@@ -2445,6 +2544,8 @@ export const FirestoreDataService = {
       const existingSnap = await getDoc(invRef);
       const existingData = (existingSnap.exists() ? existingSnap.data() : {}) as Partial<FinanceInvoice>;
 
+      const direction: FinanceInvoiceDirection =
+        (partial.direction ?? existingData.direction) === 'incoming' ? 'incoming' : 'outgoing';
       const items = partial.items ?? existingData.items ?? [];
       const taxPercent = Math.min(100, Math.max(0, Number(partial.taxPercent ?? existingData.taxPercent ?? 0)));
       const { subtotal, total } = computeInvoiceTotals(items, taxPercent);
@@ -2461,17 +2562,40 @@ export const FirestoreDataService = {
               ? 'partial'
               : rawStatus;
 
+      const nextPaidAt =
+        amountPaid > 0 && nextStatus !== 'cancelled'
+          ? (partial.paidAt || existingData.paidAt || formatLocalDate(new Date())).slice(0, 10)
+          : deleteField();
+
+      const nextClientId =
+        'clientId' in partial
+          ? partial.clientId?.trim() || deleteField()
+          : existingData.clientId;
+      const nextProjectId =
+        'projectId' in partial
+          ? partial.projectId?.trim() || deleteField()
+          : existingData.projectId;
+      const nextDescription =
+        'description' in partial
+          ? partial.description?.trim() || deleteField()
+          : existingData.description;
+
       const { companyId: _ignoredCompanyId, ...safePartial } = partial;
       await updateDoc(
         invRef,
         stripUndefined({
           ...safePartial,
+          direction,
+          ...(nextClientId !== undefined ? { clientId: nextClientId } : {}),
+          ...(nextProjectId !== undefined ? { projectId: nextProjectId } : {}),
+          ...(nextDescription !== undefined ? { description: nextDescription } : {}),
           items,
           taxPercent,
           subtotal,
           total,
           amountPaid,
           status: nextStatus,
+          paidAt: nextPaidAt,
           updatedAt: now,
         })
       );
@@ -2483,22 +2607,33 @@ export const FirestoreDataService = {
 
       if (options?.syncFinanceEntry) {
         if (amountPaid > 0 && nextStatus !== 'cancelled') {
-          const isReceived = (partial.direction ?? existingData.direction) === 'received';
+          const isIncoming = direction === 'incoming';
+          const effectiveClientId =
+            typeof nextClientId === 'string' ? nextClientId : undefined;
+          const effectiveProjectId =
+            typeof nextProjectId === 'string' ? nextProjectId : undefined;
+          const effectiveDesc =
+            typeof nextDescription === 'string' ? nextDescription : undefined;
+          const effectivePaidDate =
+            typeof nextPaidAt === 'string' ? nextPaidAt : formatLocalDate(new Date());
+
           await this._syncLinkedFinanceEntry(
             {
               sourceType: 'invoice',
               sourceId: invoiceId,
               companyId: targetCompanyId,
-              type: isReceived ? 'expense' : 'income',
-              category: isReceived ? 'فواتير واردة' : 'عملاء',
-              title: `${isReceived ? 'سداد فاتورة واردة' : 'تحصيل فاتورة'} ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`,
+              type: isIncoming ? 'operating_expense' : 'income',
+              category: isIncoming ? 'فواتير واردة' : 'عملاء',
+              title: isIncoming
+                ? `سداد فاتورة واردة ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`
+                : `تحصيل فاتورة ${partial.invoiceNumber || existingData.invoiceNumber || ''} — ${partial.clientName || existingData.clientName || ''}`,
               amount: amountPaid,
               currency: partial.currency || existingData.currency || 'EGP',
-              date: formatLocalDate(new Date()),
-              clientId: (partial.clientId ?? existingData.clientId) || undefined,
-              projectId: partial.projectId ?? existingData.projectId,
+              date: effectivePaidDate,
+              clientId: effectiveClientId,
+              projectId: effectiveProjectId,
               paymentMethod: 'تحويل بنكي',
-              notes: partial.notes ?? existingData.notes,
+              notes: effectiveDesc || (partial.notes ?? existingData.notes),
             },
             safeActor
           );
@@ -2552,168 +2687,6 @@ export const FirestoreDataService = {
     } catch (err) {
       handleFirestoreError(err, OperationType.DELETE, `${FINANCE_INVOICES_COLLECTION}/${invoiceId}`);
     }
-  },
-
-  async getDailyRevenues(companyId?: string | null, month?: string, actor?: User | null): Promise<DailyRevenue[]> {
-    assertSuperAdminActor(actor);
-    try {
-      let q = buildCompanyScopedQuery(FINANCE_DAILY_REVENUE_COLLECTION, companyId);
-      if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
-      const snap = await getDocs(q);
-      return snap.docs.map(d => ({ id: d.id, ...d.data() } as DailyRevenue));
-    } catch (err) {
-      handleFirestoreError(err, OperationType.LIST, FINANCE_DAILY_REVENUE_COLLECTION);
-    }
-  },
-
-  subscribeDailyRevenues(callback: (rows: DailyRevenue[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
-    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
-    let q = buildCompanyScopedQuery(FINANCE_DAILY_REVENUE_COLLECTION, companyId);
-    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
-    return onSnapshot(q, snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as DailyRevenue))), err => {
-      handleFirestoreError(err, OperationType.LIST, FINANCE_DAILY_REVENUE_COLLECTION);
-      callback([]);
-    });
-  },
-
-  async createDailyRevenue(data: Omit<DailyRevenue, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<DailyRevenue> {
-    const safeActor = assertSuperAdminActor(actor);
-    const amount = roundCurrency(Number(data.amount));
-    if (!Number.isFinite(amount) || amount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
-    const now = new Date().toISOString();
-    const row = {
-      ...data,
-      companyId: resolveFinanceCompanyId(data.companyId, safeActor),
-      amount,
-      currency: 'EGP',
-      date: (data.date || now.slice(0, 10)).slice(0, 10),
-      createdBy: safeActor.uid || safeActor.id,
-      createdAt: now,
-      updatedAt: now,
-    };
-    const refDoc = await addDoc(collection(db, FINANCE_DAILY_REVENUE_COLLECTION), row);
-    return { id: refDoc.id, ...row };
-  },
-
-  async updateDailyRevenue(id: string, partial: Partial<Pick<DailyRevenue, 'amount' | 'date' | 'note'>>, actor: User): Promise<DailyRevenue> {
-    assertSuperAdminActor(actor);
-    const refDoc = doc(db, FINANCE_DAILY_REVENUE_COLLECTION, id);
-    const existing = await getDoc(refDoc);
-    if (!existing.exists()) throw new Error('الإيراد اليومي غير موجود.');
-    const existingData = existing.data() as Partial<DailyRevenue>;
-    const nextAmount = partial.amount !== undefined ? roundCurrency(Number(partial.amount)) : Number(existingData.amount || 0);
-    if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('يجب أن يكون مبلغ الإيراد أكبر من صفر.');
-    const updated = stripUndefined({
-      ...existingData,
-      ...partial,
-      amount: nextAmount,
-      currency: 'EGP',
-      date: (partial.date || existingData.date || new Date().toISOString().slice(0, 10)).slice(0, 10),
-      companyId: existingData.companyId,
-      updatedAt: new Date().toISOString(),
-    });
-    await updateDoc(refDoc, updated);
-    return { id, ...updated } as DailyRevenue;
-  },
-
-  async deleteDailyRevenue(id: string, actor: User): Promise<void> {
-    assertSuperAdminActor(actor);
-    await deleteDoc(doc(db, FINANCE_DAILY_REVENUE_COLLECTION, id));
-  },
-
-  async getOperatingExpenses(companyId?: string | null, actor?: User | null): Promise<OperatingExpense[]> {
-    assertSuperAdminActor(actor);
-    const snap = await getDocs(buildCompanyScopedQuery(FINANCE_OPERATING_EXPENSES_COLLECTION, companyId));
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as OperatingExpense));
-  },
-  subscribeOperatingExpenses(callback: (rows: OperatingExpense[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
-    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
-    return onSnapshot(buildCompanyScopedQuery(FINANCE_OPERATING_EXPENSES_COLLECTION, companyId),
-      snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as OperatingExpense))),
-      () => callback([])
-    );
-  },
-  async createOperatingExpense(data: Omit<OperatingExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<OperatingExpense> {
-    const safeActor = assertSuperAdminActor(actor);
-    const now = new Date().toISOString();
-    const row = { ...data, companyId: resolveFinanceCompanyId(data.companyId, safeActor), cadence: 'monthly' as const,
-      createdBy: safeActor.uid || safeActor.id, createdAt: now, updatedAt: now };
-    const refDoc = await addDoc(collection(db, FINANCE_OPERATING_EXPENSES_COLLECTION), row);
-    return { id: refDoc.id, ...row };
-  },
-  async updateOperatingExpense(id: string, partial: Partial<OperatingExpense>, actor: User): Promise<OperatingExpense> {
-    assertSuperAdminActor(actor);
-    const refDoc = doc(db, FINANCE_OPERATING_EXPENSES_COLLECTION, id);
-    const existing = await getDoc(refDoc);
-    if (!existing.exists()) throw new Error('مصروف التشغيل غير موجود.');
-    const updated = { ...existing.data(), ...partial, companyId: existing.data()?.companyId, updatedAt: new Date().toISOString() };
-    await updateDoc(refDoc, updated);
-    return { id, ...updated } as OperatingExpense;
-  },
-  async deleteOperatingExpense(id: string, actor: User): Promise<void> {
-    assertSuperAdminActor(actor);
-    await deleteDoc(doc(db, FINANCE_OPERATING_EXPENSES_COLLECTION, id));
-  },
-
-  async getFinanceExpenses(companyId?: string | null, month?: string, actor?: User | null): Promise<FinanceExpense[]> {
-    assertSuperAdminActor(actor);
-    let q = buildCompanyScopedQuery(FINANCE_EXPENSES_COLLECTION, companyId);
-    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
-    const snap = await getDocs(q);
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceExpense));
-  },
-  subscribeFinanceExpenses(callback: (rows: FinanceExpense[]) => void, companyId?: string | null, month?: string, actor?: User | null): Unsubscribe {
-    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
-    let q = buildCompanyScopedQuery(FINANCE_EXPENSES_COLLECTION, companyId);
-    if (month) q = query(q, where('date', '>=', `${month}-01`), where('date', '<=', `${month}-31`));
-    return onSnapshot(q, snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as FinanceExpense))), () => callback([]));
-  },
-  async createFinanceExpense(data: Omit<FinanceExpense, 'id' | 'createdBy' | 'createdAt' | 'updatedAt'>, actor: User): Promise<FinanceExpense> {
-    const safeActor = assertSuperAdminActor(actor);
-    const now = new Date().toISOString();
-    const row = { ...data, companyId: resolveFinanceCompanyId(data.companyId, safeActor),
-      date: data.date || now, createdBy: safeActor.uid || safeActor.id, createdAt: now, updatedAt: now };
-    const refDoc = await addDoc(collection(db, FINANCE_EXPENSES_COLLECTION), row);
-    return { id: refDoc.id, ...row };
-  },
-  async updateFinanceExpense(id: string, partial: Partial<FinanceExpense>, actor: User): Promise<FinanceExpense> {
-    assertSuperAdminActor(actor);
-    const refDoc = doc(db, FINANCE_EXPENSES_COLLECTION, id);
-    const existing = await getDoc(refDoc);
-    if (!existing.exists()) throw new Error('المصروف غير موجود.');
-    const updated = { ...existing.data(), ...partial, companyId: existing.data()?.companyId, updatedAt: new Date().toISOString() };
-    await updateDoc(refDoc, updated);
-    return { id, ...updated } as FinanceExpense;
-  },
-  async deleteFinanceExpense(id: string, actor: User): Promise<void> {
-    assertSuperAdminActor(actor);
-    await deleteDoc(doc(db, FINANCE_EXPENSES_COLLECTION, id));
-  },
-
-  async getInvoiceRecords(companyId?: string | null, actor?: User | null): Promise<InvoiceRecord[]> {
-    assertSuperAdminActor(actor);
-    const snap = await getDocs(buildCompanyScopedQuery(FINANCE_INVOICE_RECORDS_COLLECTION, companyId));
-    return snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as InvoiceRecord));
-  },
-  subscribeInvoiceRecords(callback: (rows: InvoiceRecord[]) => void, companyId?: string | null, actor?: User | null): Unsubscribe {
-    if (!auth.currentUser || !isSuperAdmin(actor)) return () => { callback([]); };
-    return onSnapshot(buildCompanyScopedQuery(FINANCE_INVOICE_RECORDS_COLLECTION, companyId),
-      snap => callback(snap.docs.map(d => ({ id: d.id, ...d.data() } as unknown as InvoiceRecord))),
-      () => callback([])
-    );
-  },
-  async setInvoiceState(id: string, stateValue: 'paid' | 'unpaid', actor: User): Promise<InvoiceRecord> {
-    assertSuperAdminActor(actor);
-    const refDoc = doc(db, FINANCE_INVOICE_RECORDS_COLLECTION, id);
-    const snap = await getDoc(refDoc);
-    if (!snap.exists()) throw new Error('الفاتورة غير موجودة.');
-    const partial: Partial<InvoiceRecord> = {
-      state: stateValue,
-      paidAt: stateValue === 'paid' ? new Date().toISOString() : undefined,
-      updatedAt: new Date().toISOString(),
-    };
-    await updateDoc(refDoc, partial as object);
-    return { id, ...snap.data(), ...partial } as unknown as InvoiceRecord;
   },
 };
 

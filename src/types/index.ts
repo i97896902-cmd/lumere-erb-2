@@ -408,6 +408,7 @@ export type ActivityAction =
   | 'File Uploaded'
   | 'Finance Entry Created'
   | 'Finance Entry Updated'
+  | 'Finance Entry Reviewed'
   | 'Finance Entry Deleted'
   | 'Salary Created'
   | 'Salary Updated'
@@ -462,6 +463,12 @@ export interface FinanceEntry {
   projectId?: string;
   paymentMethod?: string;
   notes?: string;
+  reason?: string; // withdrawal / transaction reason
+  responsiblePerson?: string; // person responsible for withdrawal or disbursement
+  disbursedAt?: string; // actual disbursement date when status becomes paid
+  reviewedBy?: string; // uid of SUPER_ADMIN who audited/reviewed the entry
+  reviewedByName?: string;
+  reviewedAt?: string;
   sourceType?: FinanceSourceType;
   sourceId?: string;
   createdBy: string;
@@ -509,6 +516,8 @@ export interface FinanceInvoiceItem {
   unitPrice: number;
 }
 
+export type FinanceInvoiceDirection = 'outgoing' | 'incoming';
+
 export type FinanceInvoiceStatus =
   | 'draft'
   | 'sent'
@@ -520,13 +529,15 @@ export type FinanceInvoiceStatus =
 export interface FinanceInvoice {
   id: string;
   companyId: string;
-  direction?: InvoiceDirection; // 'issued' (صادرة - default) | 'received' (واردة)
+  direction?: FinanceInvoiceDirection; // default 'outgoing' (صادرة) | 'incoming' (واردة)
   invoiceNumber: string; // unique per company, auto-suggest next number
-  clientId: string; // clients doc or external party id
-  clientName: string; // company / client / supplier name
+  clientId?: string; // required for outgoing client invoices; optional for incoming vendor bills
+  clientName: string; // client or vendor/counterparty name
+  description?: string;
   projectId?: string;
   issueDate: string;
   dueDate: string;
+  paidAt?: string;
   items: FinanceInvoiceItem[];
   subtotal: number;
   taxPercent: number;
@@ -535,65 +546,6 @@ export interface FinanceInvoice {
   currency: string;
   status: FinanceInvoiceStatus;
   notes?: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export type FinanceExpenseCategory = 'صيانة' | 'نقل' | 'مستلزمات' | 'ضيافة' | 'أخرى';
-export type InvoiceDirection = 'issued' | 'received';
-export type InvoiceState = 'paid' | 'unpaid';
-
-export interface DailyRevenue {
-  id: string;
-  companyId: string;
-  date: string;
-  amount: number;
-  currency: string;
-  note?: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface OperatingExpense {
-  id: string;
-  companyId: string;
-  label: string;
-  amount: number;
-  cadence: 'monthly';
-  activeFrom: string;
-  activeTo?: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface FinanceExpense {
-  id: string;
-  companyId: string;
-  category: FinanceExpenseCategory;
-  amount: number;
-  date: string;
-  note?: string;
-  createdBy: string;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface InvoiceRecord {
-  id: string;
-  companyId: string;
-  direction: InvoiceDirection;
-  number: string;
-  partyId: string;
-  partyName: string;
-  issueDate: string;
-  dueDate: string;
-  amount: number;
-  currency: string;
-  state: InvoiceState;
-  paidAt?: string;
   createdBy: string;
   createdAt: string;
   updatedAt: string;

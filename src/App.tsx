@@ -839,6 +839,7 @@ function LumereAppContent() {
                 employees={employees}
                 clients={clients}
                 projects={projects}
+                activityLogs={activityLogs}
                 onRefresh={handleRefreshAllCollections}
               />
             )}
